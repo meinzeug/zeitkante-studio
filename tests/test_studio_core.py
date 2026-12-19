@@ -4,6 +4,7 @@ import os
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.errors import CheckViolation
 from fastapi.testclient import TestClient
 
 from studio.app import app
@@ -154,6 +155,12 @@ def test_factor_and_conservative_quote_flag(client):
     d=client.get("/api/v1/productions/"+p["production_id"],headers=R).json()
     assert d["production"]["briefing"]==b
 
+def synthetic_checks():
+    names=("duration","portrait","black_start","bars","audio_track","silent_start","outro_voice",
+           "framing","captions","sources","logo","outro_visual","source_audio","youtube_short_limit","content_id")
+    return [{"name":name,"status":"passed","message":"Testfixture","start_seconds":0,"end_seconds":3} for name in names]
+
+
 def test_actual_hash_gate_scheduling_and_no_old_bucket_backfill(client):
     url="/api/v1/"
     b=client.get(url+"briefing?platform=youtube&format=short",headers=R).json()
@@ -161,7 +168,7 @@ def test_actual_hash_gate_scheduling_and_no_old_bucket_backfill(client):
     pid=p["production_id"]; chk=url+"productions/"+pid+"/checks"
     def post_check(hash,length):
         r=client.post(chk,headers=W,json={"file_sha256":hash,"status":"passed","duration_seconds":length,
-           "checks":[{"name":"Untertitel","status":"passed","message":"Testfixture","start_seconds":0,"end_seconds":3}]})
+           "checks":synthetic_checks()})
         assert r.status_code==200,r.text
     post_check("f"*64,186)
     payload={"production_id":pid,"file_sha256":"f"*64,"platform":"youtube","channel_id":"UCtest",
@@ -181,11 +188,15 @@ def test_actual_hash_gate_scheduling_and_no_old_bucket_backfill(client):
     second=client.post(url+"measurement-jobs/claim?limit=1",headers=W).json()
     assert second["items"][0]["id"]!=jobs["items"][0]["id"]
     sample=dict(metric("ABC12345678","views",250,hours=None,source="youtube_studio"),platform="youtube",channel_id="UCtest")
-    observe(client,[sample])
+    # Even a separately reported snapshot timestamp exactly at the one-hour
+    # slot does not turn a calendar range into an hourly count.
+    calendar=dict(sample,kind="interval",period_from_on="2026-12-10",period_through_on="2026-12-10",
+                  as_of=iso(D+timedelta(hours=1)))
+    observe(client,[sample,calendar])
     j=jobs["items"][0]
     finish=f"measurement-jobs/{j['id']}/finish?lease_id={jobs['lease_id']}"
     done=client.post(url+finish,headers=W,json={}).json()
-    assert done["state"]=="pending"
+    assert done["state"]=="pending" and done["matching_observations"]==0
     assert client.post(url+finish,headers=W,json={}).status_code==409
     second_job=second["items"][0]
     timely=dict(metric("ABC12345678","views",73,6,source="youtube_studio"),platform="youtube",channel_id="UCtest")
@@ -290,7 +301,7 @@ def test_calendar_publication_job_requires_exact_timestamp(client):
     checksum="a"*64
     r=client.post(f"/api/v1/productions/{pid}/checks",headers=W,
                   json={"file_sha256":checksum,"status":"passed","duration_seconds":60,
-                        "checks":[{"name":"synthetisch","status":"passed"}]})
+                        "checks":synthetic_checks()})
     assert r.status_code==200,r.text
     payload={"production_id":pid,"file_sha256":checksum,"platform":"youtube",
              "channel_id":"UCsynthetic","video_id":"oldYTshort","url":"https://youtu.be/oldYTshort"}
@@ -461,3 +472,107 @@ def test_briefing_links_exact_idea_or_archive_source(client):
     b=brief(archive_id=v["id"]).json()
     assert b["archive_id"]==v["id"] and b["archive_title"]==v["title"]
     assert b["source_segments"]==v["source_segments"] and b["source_url"]==v["source_url"]
+
+
+def test_legacy_observation_signatures_survive_calendar_migration(client):
+    # Synthetic signatures captured before 004, including an exact interval
+    # and a position-bearing observation. A replay must match each old row.
+    add(client,[video("old")])
+    sample=metric("old",value=73)
+    batch=[sample,dict(sample,kind="interval",period_start=iso(D),period_end=iso(D+timedelta(days=1))),
+           dict(sample,metric="retention_curve",position_seconds=2.5)]
+    assert observe(client,batch)["inserted"]==3
+    with connection() as db:
+        records=db.execute("SELECT signature,period_from_on,period_through_on FROM observations ORDER BY id").fetchall()
+    assert [r["signature"] for r in records]==[
+        "a5db2e3dbbb673cfa26adce2f853b1774ea4c29a2636d5f3048bf4d64d62e9d4",
+        "7332e34ba015b2d279ad1309c20d860e382118a5573509acba84f0663ec5ce8a",
+        "3bed649f8a1c74eaba9ff2c8b57e2790d03d011a665fe3519df8c765f040f59a",
+    ]
+    assert all(r["period_from_on"] is None and r["period_through_on"] is None for r in records)
+    migrate()
+    assert observe(client,batch)=={"inserted":0,"duplicates":3,"unknown":0}
+
+
+def test_inclusive_calendar_reports_preserve_days_and_separate_conflicts(client):
+    yt=dict(video("testshort01"),platform="youtube",channel_id="UCtest",url="https://youtu.be/testshort01")
+    id=add(client,[yt])["ids"][0]
+    one=dict(metric("testshort01",value=0,hours=72,source="youtube_studio"),platform="youtube",
+             channel_id="UCtest",kind="interval",period_from_on="2026-12-10",period_through_on="2026-12-10")
+    two=dict(one,period_through_on="2026-12-11",value=10)
+    unknown=dict(two,as_of=None,value=11)
+    batch=[one,two,unknown,dict(unknown,fetched_at=iso(D+timedelta(days=4)),value=12)]
+    assert observe(client,batch)["inserted"]==4
+    assert observe(client,batch)["duplicates"]==4
+    def detail():
+        return client.get(f"/api/v1/videos/{id}",headers=R).json()
+    result=detail()
+    assert not result["data_quality"]["conflicting"] and not result["latest_cumulative"]
+    assert result["data_quality"]["unknown_as_of"]==2
+    for row in result["measurements"]:
+        assert row["age_hours"] is None and row["period_start"] is None and row["period_end"] is None
+        assert row["period_from_on"]=="2026-12-10" and row["kind"]=="interval"
+        assert row["period_through_on"]==("2026-12-10" if row["value"]==0 else "2026-12-11")
+    assert client.get("/api/v1/briefing?platform=youtube&age_hours=72",headers=R).json()["sample_size"]==0
+    assert observe(client,[dict(one,value=1),dict(unknown,value=18)])["inserted"]==2
+    conflicts=detail()["data_quality"]["conflicting"]
+    assert len(conflicts)==2
+    assert {(c["period_through_on"],tuple(c["values"])) for c in conflicts}=={
+        ("2026-12-10",(0,1)),("2026-12-11",(11,18))}
+    assert next(c for c in conflicts if c["as_of"] is None)["source"]=="youtube_studio"
+
+
+def test_invalid_or_mixed_calendar_periods_rejected_atomically(client):
+    add(client,[video("mixed")])
+    valid=dict(metric("mixed"),kind="interval",period_from_on="2026-12-10",period_through_on="2026-12-11")
+    for patch in ({"period_from_on":None},{"period_through_on":None},{"period_from_on":"2026-12-12"},
+                  {"period_from_on":"2026-12-10T00:00:00Z"},{"period_through_on":0},
+                  {"period_from_on":"1765324800"},{"kind":"cumulative"},{"kind":"estimate"},{"age_hours":24},
+                  {"period_start":iso(D)},{"period_end":iso(D)},{"period_start":iso(D),"period_end":iso(D+timedelta(days=1))},
+                  {"period_from_on":None,"period_through_on":None}):
+        observe(client,[valid,{**valid,**patch}],422)
+    assert observe(client,[valid])["inserted"]==1
+    for update in ("period_from_on=NULL","period_end=now()","age_hours=24","kind='cumulative'"):
+        with pytest.raises(CheckViolation), connection() as db:
+            db.execute("UPDATE observations SET "+update)
+
+
+def test_source_metric_coverage_counts_observations_and_distinct_videos(client):
+    add(client,[video("entry"),video("missing"),video("photo","PHOTO")])
+    interval=dict(metric("entry",hours=None),kind="interval",period_from_on="2026-12-10",period_through_on="2026-12-11")
+    exact=dict(metric("entry",hours=48),kind="interval",period_start=iso(D),period_end=iso(D+timedelta(hours=48)))
+    later=D+timedelta(days=5)
+    rounded=dict(metric("entry",hours=None,fetched=later),kind="estimate",unit="plays")
+    channel=dict(interval,scope="channel",video_id=None)
+    other=dict(channel,period_through_on="2026-12-12",value=60)
+    correction=dict(other,value=61,fetched_at=iso(later))
+    batch=[interval,exact,rounded,channel,other,correction,metric("entry",hours=24),
+           metric("photo",hours=96),metric("missing",hours=96,source="manual")]
+    assert observe(client,batch)["inserted"]==len(batch)
+    result=client.get("/api/v1/coverage?platform=tiktok&source=metricool&include_missing=true",headers=R).json()["tiktok"]
+    source=result["sources"]["metricool"]
+    stats=source["metrics"]["views"]
+    assert (stats["available"],stats["eligible"])==(1,2)
+    assert stats["missing_video_ids"]==[{"channel_id":"@test","video_id":"missing"}]
+    assert stats["units"]==["count","plays"]
+    assert (stats["estimated"],stats["interval_count"],stats["unknown_as_of"])==(1,2,2)
+    assert datetime.fromisoformat(stats["last_fetched_at"])==later
+    assert datetime.fromisoformat(stats["last_known_as_of"])==D+timedelta(hours=48)
+    assert stats["last_known_as_of"]==source["last_known_as_of"]
+    absent=source["metrics"]["likes"]
+    assert absent["units"]==[] and absent["last_fetched_at"] is None and absent["last_known_as_of"] is None
+    assert absent["estimated"]==absent["interval_count"]==absent["unknown_as_of"]==0
+    assert [(r["period_through_on"],r["value"]) for r in result["channel_observations"]]==[
+        ("2026-12-11",100),("2026-12-12",61)]
+
+
+def test_reports_exclude_delayed_snapshots_and_disputed_age_pairs(client):
+    late,conflict=add(client,[video("late"),video("disputed")])["ids"]
+    observe(client,[metric("late",hours=24.01),metric("late","followers_gained",3,24.01),
+                    metric("disputed"),metric("disputed",value=125),metric("disputed","followers_gained",2)])
+    b=client.get("/api/v1/briefing?platform=tiktok&age_hours=24",headers=R).json()
+    assert b["sample_size"]==1 and b["metrics"]["followers_per_1000_views"]["value"] is None
+    for pk in [late,conflict]:
+        d=client.get(f"/api/v1/videos/{pk}/diagnosis?hours=24",headers=R).json()
+        assert next(x for x in d["stages"] if x["metric"]=="views")["value"] is None
+        assert len(client.get(f"/api/v1/videos/{pk}",headers=R).json()["measurements"])>=2

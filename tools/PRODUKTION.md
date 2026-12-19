@@ -32,10 +32,13 @@ bereits veröffentlichte Plattform-ID samt `file_sha256` der geprüften Exportda
 Optional `previous_sentence` und `next_sentence` ergänzen. Die API markiert
 fehlende Verneinungen im jeweiligen Segment zur redaktionellen Prüfung.
 
-Das Abspannmanifest enthält z. B.:
+Das folgende Abspannmanifest setzt beispielhaft eine ausdrücklich vorgegebene
+Mindest-Rededauer von 170 Sekunden voraus. Ohne solche Vorgabe entfällt das
+Feld `minimum_speech_seconds`.
 
 ```json
 {
+  "minimum_speech_seconds": 170,
   "outro": {
     "voice": "de-DE-KatjaNeural",
     "approved_voice": "de-DE-KatjaNeural",
@@ -49,20 +52,37 @@ Das Abspannmanifest enthält z. B.:
 
 `start_seconds` ist der Beginn der eingebauten Aufnahme. Die zusätzliche
 Referenzzeit wählt eine klare Sprachpassage derselben Aufnahme für den
-Vergleich. Nicht die zu prüfende Ausgabe als Referenz verwenden. Die
-Wellenformprüfung weist den konkreten Audioclip nach; sie identifiziert
-keine Stimmen aus Transkripten. Lautes Begleitaudio oder verändertes Tempo
-kann einen Vergleich scheitern lassen: Aufnahme und Mix dann prüfen, nicht
-still auf eine andere Stimme wechseln.
+Vergleich. Eine unabhängige freigegebene Aufnahme ist erforderlich. Der
+Client weist die Exportdatei selbst und bytegleiche Kopien als Referenz ab.
+Ist die Referenzpassage kürzer als angefordert, bleibt die Prüfung offen.
+Ändert sich eine der beiden Dateien während der Prüfung, die Prüfung mit
+beiden endgültigen Dateien wiederholen. Die Wellenformprüfung vergleicht
+die konkrete Aufnahme. Lautes Begleitaudio oder verändertes Tempo können
+den Vergleich verfälschen. In diesem Fall Aufnahme und Mischung überprüfen
+und die freigegebene Stimme beibehalten.
+
+Für YouTube und TikTok prüft der Client in allen drei Formaten `short`,
+`video` und `long` das Hochformat 9:16 und wiederkehrende dunkle Balken.
+Für einen YouTube-Short gilt die Grenze von 180 Sekunden einschließlich
+Abspann. Eine zu lange Rede vollständig erhalten und die Formatentscheidung
+klären. Der Client kürzt die Datei nicht.
 
 Die Sichtprüfung darf ausschließlich Beobachtungen von der tatsächlich
-gerenderten Datei enthalten. Ohne Nachweis bleibt der jeweilige Punkt
-offen, auch wenn Format und Audio passen. Beispiel:
+gerenderten Datei enthalten. Im folgenden Beispiel hat die prüfende Person
+zwischen Sekunde 1 und 174 insgesamt 171 Sekunden Rede gemessen und eine
+abgeschnittene Untertitelzeile gefunden.
 
 ```json
 {
   "file_sha256": "64 Hexzeichen der geprüften Videodatei",
   "observations": {
+    "speech_duration": {
+      "status": "passed",
+      "note": "Originalrede im Export geprüft. Zwei Sekunden Einspielung abgezogen.",
+      "start_seconds": 1,
+      "end_seconds": 174,
+      "speech_seconds": 171
+    },
     "captions": {
       "status": "failed",
       "note": "Rechter Rand schneidet die letzte Silbe ab.",
@@ -72,6 +92,15 @@ offen, auch wenn Format und Audio passen. Beispiel:
   }
 }
 ```
+
+Bei vorgegebener Rededauer prüft `speech_window`, wie viel Zeit bis zum
+Beginn des Abspanns bleibt. Für `speech_duration` muss eine Person die
+tatsächliche Rede am fertigen Export ansehen und anhören, dort Anfang und
+Ende markieren und einen konkreten Befund festhalten. Nur bei durchgehender
+Rede darf `speech_seconds` entfallen. Dann zählt die Differenz der Marken.
+Bei Unterbrechungen ist die gemessene Nettozeit anzugeben. Zu wenig Platz
+oder eine zu kurze bestätigte Rede führt zu `failed`. Ohne passenden Hash,
+eindeutige Zeitmarken und Befund bleibt die Rededauer `open`.
 
 Weitere Sichtprüfungen: `framing`, `sources`, `logo`, `outro_visual`,
 `source_audio` und bei Shorts über einer Minute `content_id`.

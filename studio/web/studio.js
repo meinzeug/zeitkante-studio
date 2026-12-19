@@ -18,6 +18,8 @@ const metrics = {views:"Aufrufe", shares:"Geteilt", likes:"Likes", comments:"Kom
   followers_gained:"Gewonnene Follower", subscribers_gained:"Gewonnene Abos", retention_curve:"Bindungskurve",
   completion_rate:"Abschlussrate", average_watch_seconds:"Ø Wiedergabezeit", watch_seconds:"Wiedergabezeit gesamt",
   engaged_views:"Engaged Views", shown_in_feed:"Im Shorts-Feed gezeigt", stayed_to_watch:"Weitergeschaut",
+  shorts_feed_reported_watch_share:"Shorts-Feed · angesehen",shorts_feed_reported_swipe_share:"Shorts-Feed · weggewischt",
+  traffic_shorts_feed:"Aufrufe aus dem Shorts-Feed",net_subscribers:"Abos (netto)",net_followers:"Follower (netto)",
   early_retention:"Bindung am Anfang", reach:"Reichweite", returning_viewers:"Wiederkehrende Zuschauer",
   impressions:"Impressionen", average_viewed_percentage:"Ø Wiedergabe in Prozent", impressions_click_through_rate:"Klickrate"};
 const units = {seconds:"s", percent:"%", count:"", ratio:"Anteil", percentage:"%"};
@@ -27,7 +29,10 @@ const results = {open:"offen",passed:"bestanden",failed:"nicht bestanden"};
 const growth = platform => platform === "youtube" ? "subscribers_gained" : "followers_gained";
 const growthName = platform => platform === "youtube" ? "Abos" : "Follower";
 const label = key => Object.hasOwn(metrics,key) ? metrics[key] : key;
-const valueWithUnit = m => number(m.value) + " " + (Object.hasOwn(units,m.unit) ? units[m.unit] : m.unit);
+const valueWithUnit = m => (m.kind==="estimate" ? "≈ " : "")+number(m.value) + " " + (Object.hasOwn(units,m.unit) ? units[m.unit] : m.unit);
+const unitName = key => ({seconds:"Sekunden",count:"Anzahl",percent:"Prozent",ratio:"Anteil"})[key] || key;
+const period = m => m.period_from_on ? day(m.period_from_on)+" – "+day(m.period_through_on) :
+  m.period_start ? date(m.period_start)+" – "+date(m.period_end) : "Seit Veröffentlichung";
 function duration(seconds) {
   if (seconds == null) return "Dauer offen";
   const n = Math.round(seconds);
@@ -250,6 +255,7 @@ async function overview(q) {
       metric("Fotos",number(c.photo_count),"Im Archiv",route("archiv",{...ctx,kind:"PHOTO"}),"photo"),
       metric(growthName(platform)+" / 1.000",m.value == null ? "Nicht messbar" : number(m.value),rateInfo(m),drill(m,growth(platform)),"growth"),
       metric("Geteilt / 1.000",shares.value == null ? "Nicht messbar" : number(shares.value),rateInfo(shares),drill(shares,"shares"),"share")),
+    row(action("Einzelberichte und Wochenvergleich",route("experimente",ctx))),
     details("Wie wird verglichen?",hint("Archivzahlen umfassen alle Veröffentlichungen auf "+platforms[platform]+". Die Raten beziehen sich auf Videos mit belegtem Messalter von "+windows[age_hours]+"."),
       hint("Die Übersicht umfasst alle Themen, Formate und Laufzeiten. "+b.uncertainty),hint("Für den nächsten Versuch: "+b.next_test.comparison),action("Zu den Messwerten",route("experimente",ctx))),
     section("Zuletzt veröffentlicht",action("Alle Beiträge",archive)),
@@ -338,8 +344,8 @@ async function archive(params) {
       compact ? table(["Titel","Plattform","Format","Veröffentlicht","Laufzeit","Datenstand"],rows) : gallery(data.items,back), pager];
 }
 function backLink(q) {
-  const dest = /^#(archiv|uebersicht)(\?|$)/.test(q.back || "") ? q.back : "#archiv";
-  const a = link(dest,"back",icon("back"),dest.startsWith("#archiv") ? "Zum Videoarchiv" : "Zur Übersicht");
+  const dest = /^#(archiv|uebersicht|experimente)(\?|$)/.test(q.back || "") ? q.back : "#archiv";
+  const a = link(dest,"back",icon("back"),dest.startsWith("#archiv") ? "Zum Videoarchiv" : dest.startsWith("#experimente") ? "Zum Bericht" : "Zur Übersicht");
   a.addEventListener("click",event => {
     if (history.state?.from === dest && !event.ctrlKey && !event.metaKey) {
       event.preventDefault(); history.back();
@@ -347,12 +353,35 @@ function backLink(q) {
   });
   return a;
 }
+function curveCards(rows) {
+  const groups = new Map();
+  for (const m of rows) {
+    if (m.metric!=="retention_curve" || m.position_seconds==null || m.unit!=="percent") continue;
+    const key = JSON.stringify([m.source,m.definition,m.kind,m.as_of,m.fetched_at,period(m)]);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(m);
+  }
+  return [...groups.values()].map(points=>{
+    const ref = points[0];
+    points.sort((a,b)=>a.position_seconds-b.position_seconds);
+    const marks = points.map(pt=>{
+      const meter=node("meter");
+      meter.min=0; meter.max=Math.max(100,pt.value); meter.value=pt.value;
+      meter.setAttribute("aria-label","Bindung bei "+number(pt.position_seconds)+" Sekunden");
+      return node("div","point",node("span","",number(pt.position_seconds)+" s"),meter,node("strong","",valueWithUnit(pt)));
+    });
+    return details("Bindung · "+points.length+" Messpunkte · "+sources[ref.source],
+      hint("Stand: "+date(ref.as_of)+" · Abgerufen: "+date(ref.fetched_at)+". Nur abgelesene Positionen."),node("div","curve",marks));
+  });
+}
 function measurementTable(rows) {
-  return table(["Kennzahl","Wert","Quelle","Datenstand","Abgerufen"],rows.map(m=>[
-    details(label(m.metric),hint(m.definition),hint("Einheit: "+m.unit+" · "+m.kind),
+  return table(["Kennzahl","Wert","Quelle","Bezugszeitraum","Datenstand","Abgerufen"],rows.map(m=>[
+    details(label(m.metric)+(m.position_seconds!=null ? " · "+duration(m.position_seconds) : ""),hint(m.definition),
+      hint("Einheit: "+unitName(m.unit)+" · "+({interval:"Zeitraum",cumulative:"kumuliert",estimate:"gerundete Anzeige"})[m.kind]),
+      m.original_label ? hint("Quellbezeichnung: "+m.original_label) : null,
       m.position_seconds != null ? hint("Position "+number(m.position_seconds)+" s") : null,
       m.period_start ? hint(date(m.period_start)+" – "+date(m.period_end)) : null),
-    valueWithUnit(m),sources[m.source],date(m.as_of),date(m.fetched_at)]));
+    valueWithUnit(m),sources[m.source],period(m),date(m.as_of),date(m.fetched_at)]));
 }
 function diagnosis(d,v,ctx) {
   const stages = d.stages.filter(s=>!["followers_gained","subscribers_gained","shown_in_feed","stayed_to_watch"].includes(s.metric)
@@ -378,12 +407,14 @@ async function post(q) {
     hint(published(v)+(photo ? "" : " · "+duration(v.duration_seconds))),
     row(external("Originalbeitrag",original(v)),external("Primärquelle",v.source_url)),
     hint("Plattform-ID: "+v.video_id+(v.topic ? " · "+v.topic : "")),
+    v.attributes?.archive_duration_exception ? note("Studio führt dieses bestehende Short mit 3:01. Für neue Shorts bleibt die Exportgrenze bei 180 Sekunden.") : null,
     photo ? hint("Fotos werden getrennt geführt. Sie zählen nicht in die Videostatistik.") :
       hint("Letzter belegter Datenstand: "+date(v.last_as_of)),
     h("Nächster Schritt",3),next)),
     photo ? null : section("Messwerte",node("span","sub",number(v.measurement_count)+" Beobachtungen")),
     !photo && res.data_quality.conflicting.length ? note("Widersprüchliche Werte zum selben Stand. Bitte die Einzelbelege prüfen.") : null,
-    !photo && res.data_quality.unknown_as_of ? hint("Bei "+res.data_quality.unknown_as_of+" Beobachtungen ist nur der Abruf bekannt.") : null,
+    !photo && res.data_quality.unknown_as_of ? hint("Bei "+res.data_quality.unknown_as_of+" Beobachtungen fehlt der exakte Datenstand. Abruf und Berichtszeitraum werden getrennt angezeigt.") : null,
+    ...curveCards(rows),
     !photo && !rows.length ? card(h("Keine Messwerte"),action("Datenquelle prüfen",sourceRoute(ctx,"views",v.id))) : null,
     rows.length ? measurementTable(rows.slice(0,12)) : null,
     rows.length>12 ? details("Weitere Beobachtungen ("+(rows.length-12)+")",measurementTable(rows.slice(12))) : null,
@@ -509,9 +540,22 @@ async function draft(q) {
       node("code","",x.file_sha256),details("Einzelprüfungen",table(["Prüfpunkt","Status","Befund"],x.checks.map(y=>[y.name,results[y.status],y.message])))))];
 }
 
+function observedCard(r,ctx) {
+  const name = growthName(ctx.platform);
+  const scope = r.period_from_on ? period(r) : "Momentaufnahme seit Veröffentlichung";
+  return card(kicker(sources[r.source]+" · "+formats[r.format]),h(scope,3),
+    p(r.rate==null ? "Keine eindeutigen Wertepaare." : number(r.rate)+" "+name+" je 1.000 Aufrufe","report-rate"),
+    r.paired ? p(number(r.absolute)+" "+name+" · "+number(r.views)+" Aufrufe · Median je 1.000: "+number(r.median)) : null,
+    hint("Abdeckung: "+r.paired+" von "+r.eligible+" Videos im Bericht · Abruf "+date(r.fetched_at)+" · Stand "+date(r.as_of)),
+    r.excluded_conflicts ? note("Widersprüchliche Fälle ausgeschlossen: "+r.excluded_conflicts) : null,
+    details("Einbezogene Videos und Definitionen",hint(r.definition),hint(r.views_definition),
+      ...r.video_ids.map(id=>link(route("beitrag",{id,age_hours:ctx.age_hours,back:current()}),"more","Archivbeitrag "+id,icon("arrow")))));
+}
 async function experiments(q) {
   const ctx = context(q), {platform,age_hours} = ctx;
-  const [exp,weekly,b] = await Promise.all([api("experiments",{platform}),api("reports/weekly"),api("briefing",{...ctx,format:q.format})]);
+  const [exp,weekly,b,reports] = await Promise.all([api("experiments",{platform}),api("reports/weekly"),
+    api("briefing",{...ctx,format:q.format}),api("reports/observed",{platform})]);
+  const observed = reports.items.filter(r=>!q.format || r.format===q.format);
   const r = weekly.platforms[platform];
   const rows = [["followers",growth(platform)],["shares","shares"],["comments","comments"]].map(([key,metric])=>{
     const m = b.metrics[key+"_per_1000_views"];
@@ -523,6 +567,10 @@ async function experiments(q) {
     hint(b.uncertainty+" Letzter belegter Stand: "+date(b.data_as_of)),
     details("Vergleichsgruppe ("+b.sample_size+")",p("Auswahl nach Plattform, Messalter und "+(q.format ? "Format "+formats[q.format] : "allen Formaten")+". Thema und Dauer sind hier nicht eingeschränkt."),hint("Ziel für den nächsten Versuch: "+b.next_test.comparison),
       ...b.comparison_videos.map(x=>external(x.title,x.url))),
+    section("Einzelberichte · "+platforms[platform]),
+    hint("Direkt zugerechneter Zuwachs und Aufrufe aus demselben Bericht. Unterschiedliche Messalter erlauben keine Rangfolge."),
+    observed.length ? group(observed.slice(0,4).map(r=>observedCard(r,ctx))) : hint("Noch kein Bericht mit direkt zugerechnetem Zuwachs."),
+    observed.length>4 ? details("Ältere Berichte",group(observed.slice(4).map(r=>observedCard(r,ctx)))) : null,
     section("Wochenbericht · "+platforms[platform]),hint(date(weekly.period_start)+" – "+date(weekly.period_end)+" · "+r.published_video_count+" veröffentlichte Videos, alle Formate"),
     group(card(kicker("Beibehalten"),p(r.keep || "Noch kein belastbares Ergebnis.")),
       card(kicker("Nächster Versuch"),p(r.next_change)),card(kicker("Offene Frage"),p(r.open_question || "Keine Frage erfasst."))),
@@ -542,7 +590,13 @@ function sourceCard(name,s,platform,focus) {
     || platform==="youtube" && ["engaged_views","shown_in_feed","stayed_to_watch"].includes(key));
   const title = ({importiert:"Import bestätigt",nur_abruf_nachgewiesen:"Abruf ohne Messwerte",kein_import_nachgewiesen:"Kein Import belegt"})[s.status];
   return card(h(sources[name]),p(title),hint("Letzter Abruf: "+date(s.last_fetched_at)),hint("Datenstand: "+date(s.last_known_as_of)),
-    details("Abdeckung nach Kennzahl",table(["Kennzahl","Videos"],rows.map(([k,m])=>[label(k),m.available+" von "+m.eligible]))));
+    details("Abdeckung nach Kennzahl",table(["Kennzahl","Videos"],rows.map(([k,m])=>[
+      details(label(k),hint("Einheit: "+(m.units.map(unitName).join(", ") || "unbekannt")),
+        hint("Abruf: "+date(m.last_fetched_at)),hint("Stand: "+date(m.last_known_as_of)),
+        hint("Ohne Stand: "+m.unknown_as_of+" · Intervallwerte: "+m.interval_count+" · Schätzwerte: "+m.estimated),
+        m.reason ? hint(m.reason) : null),
+      m.available+" von "+m.eligible]))),
+    hint("Zugriff: "+(s.last_fetched_at ? "Import belegt. Ein dauerhafter Lesezugriff ist damit nicht bestätigt." : "Kein Abruf belegt. Leserecht beim Anbieter prüfen.")));
 }
 async function data(q) {
   const ctx = context(q), {platform} = ctx;
@@ -560,8 +614,8 @@ async function data(q) {
       action(c ? "Betroffene Videos" : "Videos im Archiv",route("archiv",{...ctx,kind:"VIDEO",coverage:c})),
       external(sources[platform+"_studio"]+(source===platform+"_studio" ? " öffnen" : " zum Abgleich öffnen"),platform === "youtube" ? "https://studio.youtube.com/" : "https://www.tiktok.com/tiktokstudio/content"))) : null;
   return [heading("Datenquellen",platforms[platform],scope("quellen",ctx)),check,
-    section("Quellen und Abdeckung"),group([source,...Object.keys(r.sources).filter(n=>n!==source)].map(name=>sourceCard(name,r.sources[name],platform,key))),
-    section("Kanalweite Messungen"),table(["Kennzahl","Wert","Zeitraum Ende","Quelle"],r.channel_observations.map(x=>[label(x.metric),valueWithUnit(x),date(x.period_end),sources[x.source]])),
+    section("Quellen und Abdeckung",action("Einzelberichte",route("experimente",ctx))),group([source,...Object.keys(r.sources).filter(n=>n!==source)].map(name=>sourceCard(name,r.sources[name],platform,key))),
+    section("Kanalweite Messungen"),table(["Kennzahl","Wert","Zeitraum Ende","Quelle"],r.channel_observations.map(x=>[label(x.metric),valueWithUnit(x),x.period_through_on ? day(x.period_through_on) : date(x.period_end),sources[x.source]])),
     section("Messaufträge"),table(["Video","Messalter","Fällig","Status"],jobs.items.filter(x=>x.platform===platform).map(x=>[
       x.video_id,windows[x.age_hours],date(x.due_at),({pending:"geplant",leased:"in Bearbeitung",done:"erfasst"})[x.state]])),
     jobs.items.length===100 ? hint("Auswahl aus den 100 zuletzt fälligen Aufträgen beider Plattformen.") : null];

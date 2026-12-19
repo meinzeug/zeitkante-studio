@@ -1,7 +1,8 @@
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, AfterValidator, model_validator
+from urllib.parse import parse_qs, urlsplit
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, AfterValidator, field_validator, model_validator
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -109,10 +110,21 @@ class Measurement(Model):
     fetched_at: Aware
     period_start: Aware | None = None
     period_end: Aware | None = None
+    period_from_on: date | None = Field(default=None, description="Erster Kalendertag des Quellberichts, einschließlich.")
+    period_through_on: date | None = Field(default=None, description="Letzter Kalendertag des Quellberichts, einschließlich.")
     age_hours: Annotated[float, Field(ge=0, le=1000000, allow_inf_nan=False)] | None = None
     method: ShortText | None = None
     original_label: ShortText | None = None
     position_seconds: Annotated[float, Field(ge=0, le=172800, allow_inf_nan=False)] | None = None
+
+    @field_validator("period_from_on","period_through_on",mode="before")
+    @classmethod
+    def calendar_day(cls, value):
+        # Pydantic otherwise also accepts midnight timestamps and Unix epochs.
+        if value is not None and type(value) is not date and not (
+                isinstance(value,str) and len(value)==10 and value[4]==value[7]=="-"):
+            raise ValueError("Kalendertag im Format JJJJ-MM-TT benötigt")
+        return value
 
     @model_validator(mode="after")
     def compatible(self):
@@ -120,7 +132,14 @@ class Measurement(Model):
             raise ValueError("Video-ID passt nicht zum Geltungsbereich")
         if self.period_start and self.period_end and self.period_end <= self.period_start:
             raise ValueError("Ungültiger Berichtszeitraum")
-        if self.kind=="interval" and not (self.period_start and self.period_end):
+        if self.period_from_on is not None or self.period_through_on is not None:
+            if self.kind!="interval" or self.period_start is not None or self.period_end is not None:
+                raise ValueError("Kalenderdaten nur für Intervalle ohne Zeitstempel verwenden")
+            if not self.period_from_on or not self.period_through_on or self.period_through_on<self.period_from_on:
+                raise ValueError("Kalenderintervall braucht einen gültigen ersten und letzten Tag")
+            if self.age_hours is not None:
+                raise ValueError("Ein Kalenderintervall hat kein stundenbasiertes Messalter")
+        elif self.kind=="interval" and not (self.period_start and self.period_end):
             raise ValueError("Zeitintervall braucht Beginn und Ende")
         if self.as_of and self.as_of > self.fetched_at:
             raise ValueError("Datenstand liegt nach dem Abruf")
@@ -181,6 +200,26 @@ class Publication(Model):
     format: Literal["short","long","video"] = "short"
     duration_seconds: Seconds | None = None
     topic: ShortText | None = None
+
+    @model_validator(mode="after")
+    def original_post(self):
+        link=urlsplit(str(self.url))
+        if link.scheme!="https" or link.username is not None or link.password is not None or link.port not in (443,None):
+            raise ValueError("Direkten HTTPS-Link zur Veröffentlichung angeben")
+        path=link.path.removesuffix("/")
+        ids=parse_qs(link.query,keep_blank_values=True).get("v",[])
+        if self.platform=="youtube":
+            correct = ((link.hostname=="youtu.be" and path=="/"+self.video_id and not ids)
+                or (link.hostname in ("youtube.com","www.youtube.com","m.youtube.com") and
+                    ((path=="/watch" and ids==[self.video_id]) or
+                     (path=="/shorts/"+self.video_id and not ids and self.format=="short"))))
+        else:
+            handle="@"+self.channel_id.removeprefix("@")
+            correct=(link.hostname in ("tiktok.com","www.tiktok.com","m.tiktok.com")
+                     and path==f"/{handle}/video/{self.video_id}")
+        if not correct:
+            raise ValueError("Beitragslink widerspricht Plattform, Kanal, Format oder Video-ID")
+        return self
 
 class Idea(Model):
     title: ShortText

@@ -65,7 +65,7 @@ def upsert_video(db, item):
 
 
 def video_identity(db, platform, channel, id, *, for_update=False):
-    return db.execute("SELECT id,published_at,published_on,published_at_precision,kind,duration_seconds FROM videos"
+    return db.execute("SELECT id,published_at,published_on,published_at_precision,kind,duration_seconds,format FROM videos"
                       " WHERE platform=%s AND channel_id=%s AND video_id=%s" + (" FOR UPDATE" if for_update else ""),
                       (platform,channel,id)).fetchone()
 
@@ -90,14 +90,18 @@ def measurement_args(db, item):
                 raise HTTPException(422,"Datenstand liegt vor Veröffentlichung.")
             if item.age_hours is not None and abs(item.age_hours-derived_age)>0.05:
                 raise HTTPException(422,"Messalter widerspricht dem belegten Datenstand.")
-            args["age_hours"]=derived_age
+            if item.period_from_on is None:
+                args["age_hours"]=derived_age
     args["video_pk"]=video["id"] if video else None
     # Wiederimport desselben erfassten Berichts ist idempotent. Ein späterer
     # echter Abruf bleibt unterscheidbar, auch wenn ein korrigierter Wert
     # auf einen bereits früher beobachteten Stand zurückkehrt.
     identity={k:v for k,v in args.items() if k not in {"video_pk","age_hours","method","original_label"}}
-    if identity.get("position_seconds") is None:
-        identity.pop("position_seconds",None)
+    # Optional fields introduced by later migrations must not change the
+    # signature of any previous export when it is replayed.
+    for key in ("position_seconds","period_from_on","period_through_on"):
+        if identity.get(key) is None:
+            identity.pop(key,None)
     args["signature"]=sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     return args
 
@@ -105,9 +109,11 @@ def measurement_args(db, item):
 def insert_observation(db,args):
     return db.execute("""
       INSERT INTO observations(platform,channel_id,video_pk,metric,value,definition,unit,scope,kind,
-        source,as_of,fetched_at,period_start,period_end,age_hours,method,original_label,signature,position_seconds)
+        source,as_of,fetched_at,period_start,period_end,period_from_on,period_through_on,
+        age_hours,method,original_label,signature,position_seconds)
       VALUES (%(platform)s,%(channel_id)s,%(video_pk)s,%(metric)s,%(value)s,%(definition)s,%(unit)s,%(scope)s,%(kind)s,
-        %(source)s,%(as_of)s,%(fetched_at)s,%(period_start)s,%(period_end)s,%(age_hours)s,%(method)s,%(original_label)s,%(signature)s,%(position_seconds)s)
+        %(source)s,%(as_of)s,%(fetched_at)s,%(period_start)s,%(period_end)s,%(period_from_on)s,%(period_through_on)s,
+        %(age_hours)s,%(method)s,%(original_label)s,%(signature)s,%(position_seconds)s)
       ON CONFLICT(signature) DO NOTHING RETURNING id
     """,args).fetchone()
 
@@ -132,8 +138,8 @@ def quote_flags(segments):
 
 def same_observation(a,b):
     # Gleiche Quelle und kohärenter Datenstand oder Abruf desselben Exports.
-    for k in ("source","kind","period_start","period_end"):
-        if a[k]!=b[k]:
+    for k in ("source","kind","period_start","period_end","period_from_on","period_through_on"):
+        if a.get(k)!=b.get(k):
             return False
     if a["as_of"] is not None and b["as_of"] is not None:
         return a["as_of"] == b["as_of"]
@@ -180,13 +186,13 @@ def comparison(db, *, platform, format, topic, duration_seconds, hours, before=N
         where.append("v.published_at < %s");params.append(before)
     if exclude:
         where.append("v.id <> %s");params.append(exclude)
-    tol=max(5/60,min(2,hours*.1))
-    params.extend((hours-tol,hours+tol))
+    params.append(hours)
     return db.execute("""
       SELECT v.id,v.video_id,v.title,v.url,v.attributes
       FROM videos v WHERE """ + " AND ".join(where) + """
       AND EXISTS(SELECT 1 FROM observations m WHERE m.video_pk=v.id
-          AND m.kind='cumulative' AND m.age_hours BETWEEN %s AND %s)
+          AND m.kind='cumulative' AND m.as_of IS NOT NULL AND m.age_hours=%s
+          AND m.period_start IS NULL AND m.period_end IS NULL)
       ORDER BY v.published_at DESC,v.id DESC LIMIT 20
     """,params).fetchall()
 
@@ -194,16 +200,27 @@ def comparison(db, *, platform, format, topic, duration_seconds, hours, before=N
 def candidate_rows(db,candidates,hours):
     if not candidates or not hours:
         return {}
-    tol=max(5/60,min(2,hours*.1))
     rows=db.execute("""
        SELECT * FROM observations WHERE video_pk=ANY(%s) AND scope='video'
-         AND kind='cumulative' AND age_hours BETWEEN %s AND %s
+         AND kind='cumulative' AND as_of IS NOT NULL AND age_hours=%s
+         AND period_start IS NULL AND period_end IS NULL
        ORDER BY as_of DESC,fetched_at DESC,id DESC
-    """,([v["id"] for v in candidates],hours-tol,hours+tol)).fetchall()
+    """,([v["id"] for v in candidates],hours)).fetchall()
     grouped=defaultdict(list)
-    for row in rows:
+    for row in unambiguous(rows):
         grouped[row["video_pk"]].append(row)
     return grouped
+
+
+def unambiguous(rows):
+    """Keep the original history, but exclude disputed counts from comparisons."""
+    buckets=defaultdict(set)
+    keys=("video_pk","source","metric","definition","unit","as_of","position_seconds")
+    def key(r):
+        return tuple(r[k] for k in keys)
+    for row in rows:
+        buckets[key(row)].add(row["value"])
+    return [r for r in rows if len(buckets[key(r)])==1]
 
 
 def series_values(rows, metric):

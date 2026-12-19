@@ -1,6 +1,6 @@
 # Zeitkante Studio: Roadmap zur Betriebsreife
 
-Stand: 19. Dezember 2026. Aktuelle Version: **0.1.0**, privat in Betrieb. Diese Roadmap unterscheidet zwischen implementiert, lokal geprüft und im echten Produktionsablauf abgenommen. Ein Häkchen gibt es erst, wenn der konkrete Nachweis verlinkt ist. Wachstum ist das Ziel, nicht das versprochene Ergebnis.
+Stand: 19. Dezember 2026. Das Dashboard **0.2.0** wurde privat ausgerollt. Den aktuellen Dienststand zeigt die authentifizierte Health-API. Diese Roadmap unterscheidet zwischen implementiert, lokal geprüft und im echten Produktionsablauf abgenommen. Ein Häkchen gibt es erst, wenn der konkrete Nachweis verlinkt ist. Wachstum ist das Ziel, nicht das versprochene Ergebnis.
 
 ## Zielbild und Erfolgsmessung
 
@@ -15,20 +15,20 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 | Status | Arbeitspaket | Abnahme |
 |---|---|---|
 | Belegt | 0.1.0: privates Dashboard und API, PostgreSQL, Archivimport, Exportprüfung, gesicherter Betrieb | Anonyme Zugriffe werden abgewiesen; Lesezugang kann nicht schreiben. Echter Archivimport und Wiederholung ohne Duplikate geprüft; reales Schnittbriefing, interner Export und isolierte Wiederherstellung verifiziert. |
-| In Arbeit | YouTube-Shorts ins Archiv holen | Zunächst die jüngsten sichtbaren öffentlichen Shorts, danach schrittweise komplettes unterstütztes Archiv. Video-ID, Titel, Laufzeit und Sichtbarkeit gegen Studio prüfen. Tagesgenaue Veröffentlichungen ohne erfundene Uhrzeit importieren; exakte Zeit später ergänzbar. Doppelte URLs und wechselnde Parameter ergeben dieselbe ID. |
-| Offen | Datenquellen für den Alltag absichern | Für TikTok/YouTube/Metricool je Kennzahl Quelle, Berechtigung, Abdeckung, Einheit und Datenstand sichtbar. Echte Bindungs- und Followerwerte dort ergänzen, wo Studioberichte sie ausweisen. Widersprüche, gerundete Werte, verzögerte Stände und leere Abrufe mit automatisierten Tests prüfen. Keine Zuordnung von Kanalzuwachs zu Videos. |
-| Offen | Messaufträge Ende-zu-Ende abnehmen | Ein regulär veröffentlichter Beitrag wird aus geprüftem Export genau einmal verknüpft. Slots nach 1, 6, 24 und 72 Stunden sowie 7 und 28 Tagen entstehen dauerhaft. Mindestens je ein realer Abruf für TikTok und YouTube kommt mit belegtem Datenstand an; verspätete Daten werden nicht als frühere Messung ausgegeben. Neustart, Wiederholungen und fehlende Rechte getestet. |
-| Offen | Betrieb, Rechte und Datenschutz | Getrennte Konten und rotierbare Diensttoken; keine offenen Daten oder Zugangsdaten in Git. Regelmäßige externe, geschützte Sicherung zusätzlich zum täglichen lokalen Backup und Rückkehrprobe inklusive Anwendungsversion und Migration. Quellenfreigaben, Löschfristen, Widerruf und Aufbewahrung nach Anbieter dokumentieren, umsetzen und testen. Keine Erweiterung von Plattformrechten ohne Freigabe. |
+| Erster Import belegt, weitere Prüfung laufend | YouTube-Shorts ins Archiv holen | Zunächst die jüngsten sichtbaren öffentlichen Shorts, danach schrittweise komplettes unterstütztes Archiv. Video-ID, Titel, Laufzeit und Sichtbarkeit gegen Studio prüfen. Tagesgenaue Veröffentlichungen ohne erfundene Uhrzeit importieren; exakte Zeit später ergänzbar. Doppelte URLs und wechselnde Parameter ergeben dieselbe ID. |
+| Teilweise belegt | Datenquellen für den Alltag absichern | Für TikTok/YouTube/Metricool je Kennzahl Quelle, Berechtigung, Abdeckung, Einheit und Datenstand sichtbar. Echte Bindungs- und Followerwerte dort ergänzen, wo Studioberichte sie ausweisen. Widersprüche, gerundete Werte, verzögerte Stände und leere Abrufe mit automatisierten Tests prüfen. Keine Zuordnung von Kanalzuwachs zu Videos. |
+| Synthetisch geprüft, echte Zuordnung offen | Messaufträge Ende-zu-Ende abnehmen | Ein regulär veröffentlichter Beitrag wird aus geprüftem Export genau einmal verknüpft. Slots nach 1, 6, 24 und 72 Stunden sowie 7 und 28 Tagen entstehen dauerhaft. Mindestens je ein realer Abruf für TikTok und YouTube kommt mit belegtem Datenstand an; verspätete Daten werden nicht als frühere Messung ausgegeben. Neustart, Wiederholungen und fehlende Rechte getestet. |
+| Rückweg geprüft, Betrieb teilweise belegt | Betrieb, Rechte und Datenschutz | Getrennte Konten und rotierbare Diensttoken; keine offenen Daten oder Zugangsdaten in Git. Regelmäßige externe, geschützte Sicherung zusätzlich zum täglichen lokalen Backup und Rückkehrprobe inklusive Anwendungsversion und Migration. Quellenfreigaben, Löschfristen, Widerruf und Aufbewahrung nach Anbieter dokumentieren, umsetzen und testen. Keine Erweiterung von Plattformrechten ohne Freigabe. |
 
 ## P1: Redaktion und Produktion im Alltag
 
 | Status | Arbeitspaket | Abnahme |
 |---|---|---|
-| Offen | Tagesübersicht mit begründeten Themenkarten | Auf Desktop und Smartphone beantworten: Was lohnt sich heute? Was ändern wir am Schnitt? Woran messen wir es? Jede Karte enthält Zuschauerfrage, Primärquelle, Verfahrensstand, Rechte, Gegenargument oder Unsicherheit und den nächsten Schritt. |
+| Teilweise belegt | Tagesübersicht mit begründeten Themenkarten | Auf Desktop und Smartphone beantworten: Was lohnt sich heute? Was ändern wir am Schnitt? Woran messen wir es? Jede Karte enthält Zuschauerfrage, Primärquelle, Verfahrensstand, Rechte, Gegenargument oder Unsicherheit und den nächsten Schritt. |
 | Teilweise belegt | Produktionsbriefing und echte Schnittvarianten | Pro Beitrag drei Einstiege aus demselben Inhalt mit erstem Bild, Wortlaut, Quelle und Auflösung vergleichen. Gewählte Variante, Originalzeit und Kontext im Entwurf festhalten. Doppelte Ausschnitte erkennen; entfernte Verneinungen, Bedingungen und unklare Chronologie markieren. |
 | Teilweise belegt | Verbindliche Exportabnahme | Für beide Plattformen tatsächliche gerenderte Datei prüfen: bildfüllendes 9:16, Untertitel, Originalton, Quellen, Logo und weibliche Katja-Referenz im Abspann. Prüfbefund gehört zur konkreten Dateiprüfsumme. YouTube-Laufzeit inklusive Abspann; kein stilles Kürzen einer ausdrücklich vorgegebenen Rededauer. Rechte und ggf. Content-ID separat, fehlender Nachweis bleibt offen. |
 | Offen | Zuschauerfragen, Serien und Kalender | Fragen ohne personenbezogene Profile bündeln, Wiederholungen und eigene Antworten herausfiltern. Der Wortlaut, Was wurde daraus? und Ihr fragt, Zeitkante prüft als editierbare Reihen. Eine echte Zuschauerfrage bis zur Themenkarte, Quelle, Wiedervorlage und geprüftem unveröffentlichten Entwurf verfolgen. |
-| Offen | Nutzungsabnahme und Bedienung | Übersicht, Archiv, Vergleich, Redaktion, Produktion und Diagnosen auf schmalem Smartphone und Desktop durchklicken. Suche, Tastatur, Fehler, leere Datenquellen, Quelllinks und Leserechte testen. Originalsprecher, Bild und Schnittmarken in der Vorschau verständlich. |
+| Desktop und Mobilbrowser geprüft, Produktionsabnahme offen | Nutzungsabnahme und Bedienung | Übersicht, Archiv, Vergleich, Redaktion, Produktion und Diagnosen auf schmalem Smartphone und Desktop durchklicken. Suche, Tastatur, Fehler, leere Datenquellen, Quelllinks und Leserechte testen. Originalsprecher, Bild und Schnittmarken in der Vorschau verständlich. |
 
 ## P2: Resultate messen und daraus lernen
 
@@ -37,6 +37,12 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 | Offen | Video-Diagnose und übersichtlicher Vergleich | Reichweite, Einstieg, Bindung und Zuwachs getrennt einordnen. Vergleichsvideos, Fallzahl, Datenstand und alternative Erklärung nennen. Bindung nur dann sekundengenau auf Schnittmarken beziehen, wenn die Quelle die entsprechende Auflösung liefert. |
 | Offen | Auswertbare Schnittversuche | Vor dem Test Änderung, Zielkennzahl, Vergleichsgruppe, Zeitfenster und Abbruchkriterium speichern. Möglichst ein Merkmal auf einmal ändern. Mindestens je ein vollständiger Versuch für eine TikTok- und eine YouTube-Reihe; auch negative oder unklare Ergebnisse behalten. Keine Doppeluploads zum Test. |
 | Offen | Wöchentlicher Lernbericht | Pro Plattform ein Ergebnis zum Beibehalten, ein konkreter nächster Versuch und eine offene Frage. Vergleiche mit zulässigen Daten und Abdeckung. Redaktionelle Regeln erst nach Freigabe übernehmen, versionieren, mit Nachprüfung und Rücknahme. Keine automatische Änderung der Veröffentlichungsfrequenz. |
+
+## Reproduzierbare Prüfungen
+
+- Das [Dashboard](tests/browser-dashboard.cjs) wurde auf 1.440 und 375 Pixeln mit getrennten Archiv- und Testdaten geprüft. Die [Betriebsanleitung](deploy/BETRIEB.md) beschreibt den Lauf und die [gekoppelte Rückwegprobe](deploy/rehearse-upgrade.sh).
+- [Import](connectors/test_youtube_studio_shorts.py), [Kalenderberichte](connectors/test_youtube_studio_period.py), [TikTok-Einzelwerte](connectors/test_tiktok_studio.py) und [Auswertung](tests/test_observed.py) haben getrennte Testfälle. Der erste Import öffentlicher Shorts ist erfolgt. Die laufende Vollständigkeit des Archivs bleibt zu prüfen.
+- Der [synthetische Messablauf](tests/test_jobs_e2e.py) prüft beide Plattformen, alle sechs Termine, Neustarts, Wiederholungen, widersprüchliche Werte und Rechte. Die [Medientests](tools/test_zeitkante_preflight.py) prüfen generierte Dateien. Für die reale Abnahme sind Upload-Zuordnung und tatsächliche Quellstände weiterhin separat erforderlich. Private Nachweise bleiben außerhalb des öffentlichen Repositories.
 
 ## Definition „vollständig“
 

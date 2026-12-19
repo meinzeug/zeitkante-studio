@@ -95,7 +95,11 @@ ist kein Nachweis einer externen Kopie.
 
 Die App 0.1.0 kann Veröffentlichungen mit reiner Tagespräzision nicht
 verarbeiten. Nach Migration 003 daher App und Datenbank zusammen zurücksetzen.
-Die erfolgreiche Probe erteilt keine Freigabe zum Verwerfen neuer Daten.
+Auch Migration 004 benötigt diese Probe. Zwei leere Kalenderfelder alter
+Messwerte bleiben beim Inhaltsvergleich neutral. Für bereits vorhandene
+Kalenderintervalle werden beide Tage mitgeprüft. Ein älteres Release kann
+diese Intervalle nicht korrekt auswerten. Die erfolgreiche Probe erteilt
+keine Freigabe zum Verwerfen neuer Daten.
 
 1. Nur `zeitkante-studio` stoppen und die Schreibpause beibehalten. Den
    fehlgeschlagenen Stand separat sichern. Sind seit dem geprüften Dump

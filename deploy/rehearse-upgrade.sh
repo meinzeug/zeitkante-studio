@@ -105,6 +105,11 @@ with psycopg.connect(dsn, autocommit=True) as db:
             if table == "videos":
                 fields = """CASE WHEN published_at IS NULL THEN to_jsonb(t)
                           ELSE to_jsonb(t) - 'published_on' - 'published_at_precision' END"""
+            if table == "observations":
+                fields = """CASE WHEN to_jsonb(t)->>'period_from_on' IS NULL
+                                 AND to_jsonb(t)->>'period_through_on' IS NULL
+                          THEN to_jsonb(t) - 'period_from_on' - 'period_through_on'
+                          ELSE to_jsonb(t) END"""
             digest = sha256()
             count = 0
             with db.cursor().copy(f"COPY (SELECT ({fields})::text FROM {table} t ORDER BY 1) TO STDOUT") as rows:

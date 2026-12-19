@@ -24,18 +24,20 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .db import connection, migrate
+from .observed import observed_reports
 from .schema import (
     BERLIN, CSVImport, Experiment, ExportResult, Idea, MeasurementBatch, Platform, Production,
     Publication, SourceEvent, Video, VideoBatch,
 )
 from .store import (
+    unambiguous,
     AGES, MAIN_METRICS, SOURCE_PLATFORM, build_brief, candidate_rows, canonical, comparable_factor,
     comparison, insert_observation, measurement_args, quote_flags, series_values, upsert_video,
     video_identity,
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.2.0"
+VERSION="0.2.1"
 MAX_BODY=3_000_000
 MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
@@ -405,15 +407,20 @@ def video_detail(id: int):
     with connection() as db:
         video=require_video(db,id)
         history=db.execute("""SELECT metric,value,definition,unit,scope,kind,source,as_of,fetched_at,period_start,
-                                    period_end,age_hours,method,original_label,position_seconds
+                                    period_end,period_from_on,period_through_on,age_hours,method,original_label,position_seconds
                              FROM observations WHERE video_pk=%s
                              ORDER BY coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 2000""",(id,)).fetchall()
     add_preview_urls([video])
     conflicting=defaultdict(set)
+    conflict_fields=("metric","definition","unit","kind","as_of","period_start","period_end",
+                     "period_from_on","period_through_on","position_seconds")
     timelines=defaultdict(list)
     for r in history:
-        if r["as_of"] is not None:
-            conflicting[(r["metric"],r["definition"],r["unit"],r["kind"],r["as_of"],r["period_start"],r["period_end"],r["position_seconds"])].add(r["value"])
+        if r["as_of"] is not None or r["period_from_on"] is not None:
+            # Unknown data dates are comparable only within one provider's
+            # same retrieved report. A later retrieval may be a correction.
+            report=(r["source"],r["fetched_at"]) if r["as_of"] is None else None
+            conflicting[(tuple(r[key] for key in conflict_fields),report)].add(r["value"])
         if r["kind"]=="cumulative" and r["position_seconds"] is None:
             timelines[(r["source"],r["metric"],r["definition"],r["unit"],r["period_start"],r["period_end"],r["as_of"] is None)].append(r)
     rollups=[]
@@ -425,7 +432,9 @@ def video_detail(id: int):
                         "delta":current["value"]-earlier["value"] if earlier else None,
                         "correction_delta":current["value"]-correction["value"] if correction else None})
     return {"video":video,"measurements":history,"latest_cumulative":rollups,
-            "data_quality":{"conflicting":[{"metric":k[0],"as_of":k[4],"values":sorted(s)} for k,s in conflicting.items() if len(s)>1],
+            "data_quality":{"conflicting":[{**dict(zip(conflict_fields,k)),"values":sorted(s),
+                                             **({"source":report[0],"fetched_at":report[1]} if report else {})}
+                                            for (k,report),s in conflicting.items() if len(s)>1],
                             "unknown_as_of":sum(r["as_of"] is None for r in history),
                             "history_limit":2000}}
 
@@ -468,32 +477,42 @@ def coverage(platform: Platform | None=None, source: str | None=None,
             vids=db.execute("SELECT id,video_id,channel_id,kind,published_at_precision FROM videos WHERE "+where,[p,*time_params]).fetchall()
             valid=[v for v in vids if v["kind"]=="VIDEO"]
             ids={v["id"] for v in valid}
-            rows=db.execute("""SELECT source,metric,video_pk,max(fetched_at) AS fetched_at,max(as_of) AS as_of
-                FROM observations WHERE video_pk=ANY(%s) GROUP BY source,metric,video_pk""",(list(ids),)).fetchall() if ids else []
+            rows=db.execute("""SELECT source,metric,array_agg(DISTINCT video_pk) AS video_ids,
+                    array_agg(DISTINCT unit ORDER BY unit) AS units,
+                    max(fetched_at) AS last_fetched_at,max(as_of) AS last_known_as_of,
+                    count(*) FILTER (WHERE kind='estimate') AS estimated,
+                    count(*) FILTER (WHERE kind='interval') AS interval_count,
+                    count(*) FILTER (WHERE as_of IS NULL) AS unknown_as_of
+                FROM observations WHERE video_pk=ANY(%s) GROUP BY source,metric""",(list(ids),)).fetchall() if ids else []
             fetched={r["source"]:r["latest"] for r in db.execute("SELECT source,max(last_fetched_at) AS latest FROM source_ingests WHERE platform=%s GROUP BY source",(p,)).fetchall()}
             source_states={}
             for s,p_hint in SOURCE_PLATFORM.items():
                 if (source and s!=source) or (p_hint and p_hint!=p):
                     continue
                 relevant=[r for r in rows if r["source"]==s]
-                by_metric=defaultdict(set)
-                for r in relevant: by_metric[r["metric"]].add(r["video_pk"])
+                by_metric={r["metric"]:r for r in relevant}
                 data={}
                 for metric in sorted(set(MAIN_METRICS)|set(by_metric)):
-                    have=by_metric[metric]
+                    stats=by_metric.get(metric,{})
+                    have=set(stats.get("video_ids",[]))
                     data[metric]={"available":len(have),"eligible":len(ids),
+                        "units":stats.get("units",[]),"last_fetched_at":stats.get("last_fetched_at"),
+                        "last_known_as_of":stats.get("last_known_as_of"),"estimated":stats.get("estimated",0),
+                        "interval_count":stats.get("interval_count",0),"unknown_as_of":stats.get("unknown_as_of",0),
                         "reason":None if have==ids and ids else "Kein passender Wert aus dieser Quelle." if ids else "Keine Videos im Auswahlbereich."}
                     if include_missing:
                         data[metric]["missing_video_ids"]=[{"channel_id":v["channel_id"],"video_id":v["video_id"]}
                             for v in valid if v["id"] not in have][:200]
                 source_states[s]={"metrics":data,
                     "last_fetched_at":fetched.get(s),
-                    "last_known_as_of":max((r["as_of"] for r in relevant if r["as_of"]),default=None),
+                    "last_known_as_of":max((r["last_known_as_of"] for r in relevant if r["last_known_as_of"]),default=None),
                     "status":"importiert" if relevant else "nur_abruf_nachgewiesen" if s in fetched else "kein_import_nachgewiesen"}
-            channel=db.execute("""SELECT DISTINCT ON (channel_id,source,metric,definition,unit,kind,period_start,period_end)
-                channel_id,source,metric,definition,unit,kind,value,as_of,fetched_at,period_start,period_end
+            channel=db.execute("""SELECT DISTINCT ON (channel_id,source,metric,definition,unit,kind,period_start,period_end,
+                                                      period_from_on,period_through_on)
+                channel_id,source,metric,definition,unit,kind,value,as_of,fetched_at,period_start,period_end,
+                period_from_on,period_through_on
                 FROM observations WHERE platform=%s AND scope='channel'
-                ORDER BY channel_id,source,metric,definition,unit,kind,period_start,period_end,
+                ORDER BY channel_id,source,metric,definition,unit,kind,period_start,period_end,period_from_on,period_through_on,
                          coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 200""",(p,)).fetchall()
             result[p]={"video_count":len(ids),"photo_count":len(vids)-len(ids),"sources":source_states,
                        "date_only_video_count":sum(v["published_at_precision"]=="date" for v in valid),
@@ -561,15 +580,26 @@ def save_check(id: UUID,data: ExportResult):
         if not db.execute("SELECT id FROM productions WHERE id=%s FOR UPDATE",(id,)).fetchone():
             raise HTTPException(404,"Produktion nicht gefunden.")
         rows=[c.model_dump(mode="json") for c in data.checks]
+        linked=db.execute("""SELECT status, duration_seconds, checks FROM export_checks c
+            WHERE production_id=%s AND file_sha256=%s AND EXISTS (
+              SELECT 1 FROM publications p WHERE p.production_id=c.production_id AND p.file_sha256=c.file_sha256)""",
+            (id,data.file_sha256)).fetchone()
+        if linked and (linked["status"]!=data.status or linked["duration_seconds"]!=data.duration_seconds
+                       or linked["checks"]!=rows):
+            raise HTTPException(409,"Den Befund einer verknüpften Veröffentlichung nicht überschreiben.")
         db.execute("""INSERT INTO export_checks(production_id,file_sha256,status,duration_seconds,checks)
              VALUES (%s,%s,%s,%s,%s) ON CONFLICT(production_id,file_sha256) DO UPDATE SET
-             status=excluded.status,duration_seconds=excluded.duration_seconds,checks=excluded.checks,checked_at=now()""",
+             status=excluded.status,duration_seconds=excluded.duration_seconds,checks=excluded.checks,checked_at=now()
+             WHERE (export_checks.status,export_checks.duration_seconds,export_checks.checks)
+             IS DISTINCT FROM (excluded.status,excluded.duration_seconds,excluded.checks)""",
                    (id,data.file_sha256,data.status,data.duration_seconds,Jsonb(rows)))
     return {"production_id":id,"file_sha256":data.file_sha256,"status":data.status,"checks":data.checks}
 
 
 @api.post("/publications",dependencies=[Depends(write)])
 def record_publication(data: Publication):
+    if data.published_at > datetime.now(timezone.utc):
+        raise HTTPException(422,"Nur bereits erfolgte Veröffentlichungen verknüpfen.")
     if not data.file_sha256:
         raise HTTPException(422,"Die geprüfte Kennung der tatsächlich gerenderten Datei ist Pflicht.")
     try: id=UUID(data.production_id)
@@ -578,19 +608,39 @@ def record_publication(data: Publication):
         production=db.execute("SELECT briefing,decisions FROM productions WHERE id=%s FOR UPDATE",(id,)).fetchone()
         if not production:
             raise HTTPException(404,"Produktion nicht gefunden.")
-        check=db.execute("SELECT status,duration_seconds FROM export_checks WHERE production_id=%s AND file_sha256=%s",
+        check=db.execute("SELECT status,duration_seconds,checks FROM export_checks WHERE production_id=%s AND file_sha256=%s",
                          (id,data.file_sha256)).fetchone()
         if not check or check["status"]!="passed":
             raise HTTPException(409,"Genau diese Videodatei braucht eine bestandene Exportprüfung.")
         if production["briefing"]["platform"]!=data.platform:
             raise HTTPException(409,"Plattform unterscheidet sich vom verwendeten Briefing.")
-        if data.platform=="youtube" and data.format=="short" and (not check["duration_seconds"] or check["duration_seconds"]>180):
+        if production["briefing"].get("format") not in (None,data.format):
+            raise HTTPException(409,"Format widerspricht dem gespeicherten Briefing.")
+        if not check["duration_seconds"] or (data.duration_seconds is not None and
+                abs(data.duration_seconds-check["duration_seconds"])>1):
+            raise HTTPException(409,"Geprüfte Laufzeit fehlt oder widerspricht der Veröffentlichung.")
+        if data.platform=="youtube" and data.format=="short" and (check["duration_seconds"]>180 or (data.duration_seconds or 0)>180):
             raise HTTPException(409,"Ein YouTube-Short darf insgesamt maximal 180 Sekunden dauern.")
+        required={"duration","portrait","black_start","bars","audio_track","silent_start","outro_voice",
+                  "framing","captions","sources","logo","outro_visual","source_audio"}
+        if data.platform=="youtube" and data.format=="short":
+            required.add("youtube_short_limit")
+            if check["duration_seconds"]>60:
+                required.add("content_id")
+        if not required.issubset({c["name"] for c in check["checks"] if c["status"]=="passed" and c.get("message","").strip()}):
+            raise HTTPException(409,"Der Prüfbericht ist unvollständig. Datei mit dem aktuellen Produktionsclient prüfen.")
+        if db.execute("SELECT 1 FROM videos WHERE platform=%s AND video_id=%s AND channel_id<>%s",
+                      (data.platform,data.video_id,data.channel_id)).fetchone():
+            raise HTTPException(409,"Diese Plattform-ID ist unter einem anderen Kanal archiviert.")
         existing=video_identity(db,data.platform,data.channel_id,data.video_id,for_update=True)
         if existing and existing["kind"]!="VIDEO":
             raise HTTPException(409,"Plattform-ID gehört zu einem Foto.")
         if existing:
             pk=existing["id"]
+            if existing["format"]!=data.format or (existing["duration_seconds"] is not None and
+                    (abs(existing["duration_seconds"]-check["duration_seconds"])>1 or
+                     (data.platform=="youtube" and data.format=="short" and existing["duration_seconds"]>180))):
+                raise HTTPException(409,"Archivformat oder Laufzeit widerspricht dem geprüften Export.")
             if existing["published_on"]!=data.published_at.astimezone(BERLIN).date():
                 raise HTTPException(409,"Veröffentlichungstag stimmt nicht mit dem bestehenden Archiv überein.")
             if existing["published_at"] is None:
@@ -657,17 +707,21 @@ def finish_job(id: int, lease_id: UUID, result: SourceEvent):
             raise HTTPException(409,"Kein gültiger Messauftrag.")
         now=datetime.now(timezone.utc)
         minutes=min(360,2**min(8,job["attempts"]))
-        tol=max(5/60,min(2,job["age_hours"]*.1))
-        n=db.execute("""SELECT count(*) AS n FROM observations WHERE video_pk=%s
-            AND kind='cumulative' AND age_hours BETWEEN %s AND %s""",
-            (job["video_pk"],job["age_hours"]-tol,job["age_hours"]+tol)).fetchone()["n"]
+        # Historical values must carry the actual provider timestamp. A
+        # nearby snapshot remains visible in the archive but cannot fill a slot.
+        matches=db.execute("""SELECT count(*) AS n, count(DISTINCT value) AS variants
+            FROM observations WHERE video_pk=%s AND scope='video' AND kind='cumulative'
+            AND metric='views' AND unit='count' AND as_of=%s AND age_hours=%s
+            AND period_start IS NULL AND period_end IS NULL""",
+            (job["video_pk"],job["due_at"],job["age_hours"])).fetchone()
+        n=matches["n"] if matches["variants"]==1 else 0
         if result.reason:
             state="pending"
         elif n:
             state="done"
         else:
             state="pending"
-        why=result.reason if result.reason else None if n else "Kein belegter Messwert passend zum vorgesehenen Messalter."
+        why=result.reason if result.reason else None if n else "Kein eindeutiger Aufrufstand zum exakten Messzeitpunkt."
         db.execute("""UPDATE measurement_jobs SET state=%s,available_at=%s,
             leased_until=NULL,lease_id=NULL,last_error=%s,completed_at=%s WHERE id=%s""",
             (state,now+timedelta(minutes=minutes),why,now if state=="done" else None,id))
@@ -731,6 +785,13 @@ def add_experiment(data: Experiment):
     return {"id":id,**record}
 
 
+@api.get("/reports/observed")
+def observed(platform: Platform):
+    """Descriptive source reports, never a substitute for an age-matched comparison."""
+    with connection() as db:
+        return observed_reports(db,platform)
+
+
 @api.get("/reports/weekly")
 def weekly():
     now=datetime.now(timezone.utc)
@@ -762,9 +823,10 @@ def diagnosis(id: int,hours: Annotated[float,Query(gt=0,le=10000)]=24):
         if v["published_at"] is None:
             return {"video_id":v["video_id"],"status":"nur_veroeffentlichungsdatum","stages":[],
                     "time_intervals":None,"time_intervals_reason":"Veröffentlichungsuhrzeit unbekannt; kein Stundenvergleich möglich."}
-        tol=max(5/60,min(2,hours*.1))
         this=db.execute("""SELECT * FROM observations WHERE video_pk=%s AND kind='cumulative'
-                           AND age_hours BETWEEN %s AND %s ORDER BY as_of DESC,fetched_at DESC,id DESC""",(id,hours-tol,hours+tol)).fetchall()
+                           AND as_of IS NOT NULL AND age_hours=%s AND period_start IS NULL AND period_end IS NULL
+                           ORDER BY as_of DESC,fetched_at DESC,id DESC""",(id,hours)).fetchall()
+        this=unambiguous(this)
         candidates=comparison(db,platform=v["platform"],format=v["format"],topic=v["topic"],
                      duration_seconds=v["duration_seconds"],hours=hours,before=v["published_at"],exclude=id)
         rows=candidate_rows(db,candidates,hours)
