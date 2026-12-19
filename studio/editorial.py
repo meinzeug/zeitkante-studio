@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field, StrictBool
 
 from .db import connection
+from .editorial_profile import editorial_profile
 from .source_access import source_access
 from .schema import Aware, BERLIN, Key, Model, OpeningPlan, ShortText
 from .store import quote_flags
@@ -318,6 +319,7 @@ def editorial_router(write):
     """Attach to the existing role-protected /api/v1 router before including it."""
     router = APIRouter(prefix="/editorial", tags=["Redaktion"])
     writer = [Depends(write)]
+    router.get("/profile")(editorial_profile)
     router.get("/questions")(questions)
     router.post("/questions", dependencies=writer)(intake)
     router.put("/questions/{question_id}/idea", dependencies=writer)(assign)

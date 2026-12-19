@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 
 from .source_access import source_access
+from .editorial_profile import afd_presence_check, editorial_profile
 from .store import quote_flags, same_observation, unambiguous
 
 
@@ -379,6 +380,7 @@ def assess_candidates(db, platform, format, duration, age, limit, idea_id):
         aim = duration if duration is not None else idea.get("target_duration_seconds")
         readiness = editorial_readiness(idea)
         exchange = documented_exchange(idea)
+        focus = afd_presence_check(idea)
         if readiness["status"] != "eligible_for_editorial_review":
             evidence = _empty(platform, topic, format, aim, age, "source_not_ready")
             priority, order = "resolve_readiness", 2
@@ -396,12 +398,13 @@ def assess_candidates(db, platform, format, duration, age, limit, idea_id):
         exchange_order = 2
         if exchange["exchange_documented"] and order < 2:
             exchange_order = 1 if exchange["exchange_kind"] == "opposing_statements" else 0
-        ranked.append((order == 2, exchange_order, order, -row["created_at"].timestamp(), str(row["id"]), {
+        ranked.append((order == 2, focus["status"] != "documented", exchange_order, order, -row["created_at"].timestamp(), str(row["id"]), {
             "idea_id": str(row["id"]), "title": idea["title"], "source_url": idea.get("source_url"),
             "priority": priority, "readiness": readiness, "opening_evidence": evidence, **exchange,
-            "editorial_next_step": readiness["blockers"][0] if readiness["blockers"] else idea["next_step"],
+            "afd_presence_check": focus,
+            "editorial_next_step": readiness["blockers"][0] if readiness["blockers"] else focus["reason"] if focus["status"] != "documented" else idea["next_step"],
         }))
-    ranked.sort(key=lambda i: i[:5])
+    ranked.sort(key=lambda i: i[:6])
     return {"platform": platform, "format": format, "age_hours": age,
-            "assessed": len(ranked), "items": [i[5] for i in ranked[:limit]],
-            "ranking": "Zuerst Quellen- und Kontextreife, dann belegter Wortwechsel vor getrennten Gegenpositionen und Soloausschnitten. Danach nachvollziehbarer Schnittversuch vor offener Datenlage."}
+            "assessed": len(ranked), "editorial_profile": editorial_profile(), "items": [i[6] for i in ranked[:limit]],
+            "ranking": "Zuerst Quellen- und Kontextreife, dann belegte AfD-Beteiligung und belegter Wortwechsel vor getrennten Gegenpositionen und Soloausschnitten. Danach nachvollziehbarer Schnittversuch vor offener Datenlage."}

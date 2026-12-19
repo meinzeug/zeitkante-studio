@@ -258,8 +258,18 @@ class ExchangeEvidence(Model):
     note: Annotated[str, Field(min_length=12,max_length=250)]
 
 
+class AfDPresence(Model):
+    name: ShortText
+    role: Literal["speaker", "visible_participant"]
+    segment_index: Annotated[int, Field(strict=True,ge=0,lt=60)]
+    affiliation_url: HttpUrl
+    affiliation_as_of: date
+    evidence_note: Annotated[str, Field(min_length=12,max_length=250)]
+
+
 class Idea(Model):
     title: ShortText
+    afd_presence: AfDPresence | None = None
     comparison_topic: ShortText | None = None
     target_duration_seconds: Seconds | None = None
     exchange_kind: Literal["direct_exchange","interjection_and_response","opposing_statements","solo","unknown"] = "unknown"

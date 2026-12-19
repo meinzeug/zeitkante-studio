@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from psycopg.types.json import Jsonb
 from fastapi import HTTPException
 from .schema import BERLIN
+from .editorial_profile import afd_presence_check, editorial_profile
 
 
 AGES = (1, 6, 24, 72, 168, 672)
@@ -298,4 +299,5 @@ def build_brief(db, platform, topic, format, duration, hours, *, idea_id=None, a
                 {"type":"zuschauerfrage","first_frame":"Präzise Frage","first_words":idea.get("audience_question"),"source_start_seconds":None,"payoff":"Antwort direkt im Originalmaterial"},
                 {"type":"belegte_folge","first_frame":"Belegter Verfahrensstand","first_words":None,"source_start_seconds":None,"payoff":"Dokument oder anschließender O-Ton"},
             ],
-            "source_segments":sources,"series_id":idea.get("series_id"),"preflight_status":"offen"}
+            "source_segments":sources,"series_id":idea.get("series_id"),"preflight_status":"offen",
+            "editorial_profile":editorial_profile(),"afd_presence_check":afd_presence_check(idea)}
