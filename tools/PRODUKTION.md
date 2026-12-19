@@ -149,7 +149,7 @@ ist weder eine Veröffentlichung noch ein Beleg für bessere Zuschauerbindung.
 ## Optionale KI-Vorschläge für belegte Einstiege
 
 Start mit `--beagle ai-status --output <private-status.json>`. Nur bei
-freigegebener öffentlicher Primärquelle dann gezielt
+freigegebener öffentlicher Primärquelle und belegter AfD-Mitwirkung am Original dann gezielt
 `--beagle suggest-opening --idea-id <UUID> --confirm-public-source --output <private-ideen.json>`
 ausführen. Keine privaten Mitschnitte, Statistiken, Kommentare oder
 Zugangsdaten als Eingangsmaterial verwenden. Das Dashboard bleibt ein

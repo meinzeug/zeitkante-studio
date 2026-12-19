@@ -9,6 +9,17 @@ from pydantic import ValidationError
 from .schema import AfDPresence, BERLIN
 
 
+# Offizielle Linkliste des Bundestags:
+# https://www.bundestag.de/services/links/parlamente/parl_pde-244688
+LAND_PARLIAMENT_HOSTS = frozenset({
+    "landtag-bw.de", "bayern.landtag.de", "parlament-berlin.de", "landtag.brandenburg.de",
+    "bremische-buergerschaft.de", "hamburgische-buergerschaft.de", "hessischer-landtag.de",
+    "landtag-mv.de", "landtag-niedersachsen.de", "landtag.nrw.de", "landtag.rlp.de",
+    "landtag-saar.de", "landtag.sachsen-anhalt.de", "landtag.sachsen.de", "landtag.ltsh.de",
+    "thueringer-landtag.de",
+})
+
+
 def editorial_profile():
     return {
         "id": "zeitkante_afd",
@@ -43,7 +54,7 @@ def _official(url):
                     and parse_qs(p.query)["videoid"][0].isdigit()))
     if host == "dserver.bundestag.de":
         return re.fullmatch(r"/btp/\d+/\d+\.pdf", p.path) is not None
-    if host in {"landtag.sachsen-anhalt.de", "afd.de", "afdbundestag.de"}:
+    if host in LAND_PARLIAMENT_HOSTS or host in {"bundesrat.de", "afd.de", "afdbundestag.de"}:
         # Restrict to exact publisher domains and specific resource links.
         return p.path.strip("/").count("/") >= 1 and not p.query
     return False

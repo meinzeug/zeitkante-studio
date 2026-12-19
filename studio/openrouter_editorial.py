@@ -18,6 +18,7 @@ import httpx
 from pydantic import Field, ValidationError, field_validator
 
 from .db import connection
+from .editorial_profile import afd_presence_check
 from .schema import Model
 from .store import quote_flags
 
@@ -42,6 +43,7 @@ PROMPT = (
     "Wähle passende zusammenhängende Abschnitte nur aus den gegebenen Einträgen. "
     "Verwende nur deren genauen Index, unveränderte Zeitmarken und exakten Sprechernamen. "
     "Erfinde keinen Text, keine Zitate, Fakten, Kennzahlen oder neuen Quellen. "
+    "Der dokumentierte Fokusindex bezeichnet den Originalausschnitt der redaktionell relevanten Person. "
     "Wenn ein belegter Wortwechsel vorliegt, bevorzuge zusammengehörige Referenzen. "
     "Erhalte eine dokumentierte Antwort, Kritik oder Gegenposition und ändere den Sinn nicht. "
     "Leite keine politische Zugehörigkeit aus Reden, Namen oder Stil ab. "
@@ -217,7 +219,10 @@ def _public_segments(idea_id):
                       **{f:seg[f] for f in fields}})
     if idea.get("context_flags") or quote_flags(segs):
         raise fail("openrouter_source_incomplete","Offene Kontext- oder Chronologiehinweise zuerst klären.",422)
-    return clean
+    focus = afd_presence_check(idea)
+    if focus["status"] != "documented":
+        raise fail("openrouter_editorial_focus_missing", "Für diese Themenkarte fehlt eine belegte AfD-Mitwirkung im Originalausschnitt.", 409)
+    return clean, focus["evidence"]["segment_index"]
 
 
 def _reserve_attempt():
@@ -249,12 +254,12 @@ def _json(raw):
     return json.loads(raw, object_pairs_hook=_uniq, parse_constant=_nonfinite)
 
 
-def _payload(config, segments):
+def _payload(config, segments, focus_index):
     data = {"model":config.model, "stream":False, "temperature":0, "max_tokens":MAX_OUTPUT_TOKENS,
             "provider":{"only":[config.provider],"require_parameters":True,"allow_fallbacks":False,
                         "zdr":True,"data_collection":"deny","max_price":MAX_PRICE},
             "messages":[{"role":"system","content":PROMPT},
-                        {"role":"user","content":json.dumps({"source_segments":segments},ensure_ascii=False,separators=(",",":"))}],
+                        {"role":"user","content":json.dumps({"source_segments":segments,"documented_focus_index":focus_index},ensure_ascii=False,separators=(",",":"))}],
             "response_format":{"type":"json_schema","json_schema":{"name":"editorial_refs","strict":True,
                                                                    "schema":RESPONSE_SCHEMA}}}
     raw=json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
@@ -286,7 +291,9 @@ class Adapter:
                                 raise fail("openrouter_timeout","OpenRouter antwortete nicht rechtzeitig.",504)
                             if response.status_code==429:
                                 raise fail("openrouter_provider_limit","OpenRouter hat die Anfrage begrenzt.",503)
-                            raise fail("openrouter_provider_error","OpenRouter hat keine verwendbare Antwort geliefert.",502)
+                            raise HTTPException(502, {"code":"openrouter_provider_error",
+                                "message":"OpenRouter hat keine verwendbare Antwort geliefert.",
+                                "upstream_status":response.status_code})
                         if response.headers.get("content-encoding","identity").lower()!="identity":
                             raise _invalid_response()
                         body=bytearray()
@@ -300,7 +307,8 @@ class Adapter:
             raise fail("openrouter_provider_error","OpenRouter konnte nicht sicher erreicht werden.",502) from None
         try:
             raw=_json(body)
-            if not isinstance(raw,dict) or raw.get("model")!=settings.model or raw.get("error"):
+            expected_models={settings.model, settings.model.removesuffix(":floor")}
+            if not isinstance(raw,dict) or raw.get("model") not in expected_models or raw.get("error"):
                 raise ValueError
             choices=raw["choices"]
             if not isinstance(choices,list) or len(choices)!=1 or choices[0].get("finish_reason")!="stop":
@@ -344,8 +352,8 @@ async def suggestions(request):
     config=_settings()
     if os.getenv("STUDIO_MODE","live")!="live" and adapter.transport is None:
         raise fail("openrouter_live_only", "Im Testbetrieb sind echte OpenRouter-Aufrufe gesperrt.",503)
-    segments=await run_in_threadpool(_public_segments,request.idea_id)
-    payload=_payload(config,segments)
+    segments,focus_index=await run_in_threadpool(_public_segments,request.idea_id)
+    payload=_payload(config,segments,focus_index)
     credential=await run_in_threadpool(_credential,config.credential_path)
     if any(credential.value in s[f] for s in segments for f in (
             "speaker","original_quote","previous_sentence","next_sentence")):

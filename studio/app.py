@@ -44,7 +44,7 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.3.2"
+VERSION="0.3.3"
 MAX_BODY=3_000_000
 MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")

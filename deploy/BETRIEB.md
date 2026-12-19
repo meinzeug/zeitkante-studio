@@ -223,3 +223,5 @@ ein einzelner realer Aufruf. Der sichtbare Status „konfiguriert“ bestätigt
 keine Anbieter-Erreichbarkeit oder Gültigkeit des Schlüssels. Bei Fehler
 die Aktivierung zurücknehmen, vorhandene Produktion und Messungen weiterlaufen
 lassen und keine zweite Rechnung durch eine automatische Wiederholung erzeugen.
+
+Eine fest ausgewählte Flex-Route benötigt gemäß [OpenRouter-Routing](https://openrouter.ai/blog/insights/model-routing/) gegebenenfalls den Modellzusatz `:floor`. Der Zusatz erweitert nicht die ausdrücklich erlaubte Anbieterroute und hebt weder Zero Data Retention noch die Preisfilter auf.

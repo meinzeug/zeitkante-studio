@@ -36,7 +36,7 @@ def configure(monkeypatch,tmp_path):
     return p
 
 
-def idea(client,*,rights="verified",segments=None):
+def idea(client,*,rights="verified",segments=None,focus=True):
     if segments is None:
         segments=[
             {"start_seconds":12.5,"end_seconds":19.0,"speaker":"Sprecherin A",
@@ -51,6 +51,10 @@ def idea(client,*,rights="verified",segments=None):
     body={"title":"Interne Titelplanung: NICHT SENDEN","audience_question":"Interne Redaktion: NICHT SENDEN",
           "source_url":"https://example.test/recording/public-transcript","rights":rights,"stage":"debate",
           "next_step":"Privater interner Redaktionshinweis: NICHT SENDEN","source_segments":segments}
+    if focus:
+        body["afd_presence"]={"name":"Sprecherin A","role":"speaker","segment_index":0,
+            "affiliation_url":"https://www.bundestag.de/abgeordnete/biografien/isolierter-test",
+            "affiliation_as_of":"2026-01-02","evidence_note":"Redaktionelle Zuordnung für den isolierten Test."}
     r=client.post("/api/v1/ideas",headers=W,json=body)
     assert r.status_code==200,r.text
     return r.json()
@@ -126,6 +130,14 @@ def test_openrouter_rejects_bad_credential_permissions_symlinks_and_test_network
     assert attempts()==0
 
 
+def test_openrouter_skips_candidate_without_documented_channel_focus(client,monkeypatch,tmp_path):
+    configure(monkeypatch,tmp_path)
+    mock_adapter(monkeypatch,lambda _:pytest.fail("Fehlender Kanalbeleg darf keinen Anfrageversuch auslösen"))
+    r=call(client,idea(client,focus=False)["id"])
+    assert r.status_code==409 and code(r)=="openrouter_editorial_focus_missing"
+    assert attempts()==0
+
+
 def test_openrouter_passes_only_public_segments_and_returns_only_grounded_suggestions(client,monkeypatch,tmp_path):
     configure(monkeypatch,tmp_path)
     source=idea(client)
@@ -142,7 +154,9 @@ def test_openrouter_passes_only_public_segments_and_returns_only_grounded_sugges
         assert "NICHT SENDEN" not in req.content.decode() and "example.test" not in req.content.decode()
         assert "tool" not in data and "tools" not in data
         assert "Gegenposition" in data["messages"][0]["content"] and "keine politische Zugehörigkeit" in data["messages"][0]["content"]
-        segments=json.loads(data["messages"][1]["content"])["source_segments"]
+        content=json.loads(data["messages"][1]["content"])
+        assert content["documented_focus_index"]==0 and set(content)=={"source_segments","documented_focus_index"}
+        segments=content["source_segments"]
         assert segments[0]["original_quote"]==source["source_segments"][0]["original_quote"]
         assert len(segments)==2 and "edited_quote" not in segments[0] and "idea_id" not in segments[0]
         return answer()
@@ -170,7 +184,7 @@ def test_openrouter_cannot_transmit_unverified_or_incomplete_context(client,monk
     assert r.status_code==409 and code(r)=="openrouter_source_not_verified"
     r=call(client,idea(client,segments=[{"start_seconds":10,"end_seconds":11}])["id"])
     assert r.status_code==422 and code(r)=="openrouter_source_incomplete"
-    segment={"start_seconds":0,"end_seconds":1,"speaker":"Sprecherin","original_quote":"Prüfmaterial",
+    segment={"start_seconds":0,"end_seconds":1,"speaker":"Sprecherin A","original_quote":"Prüfmaterial",
              "previous_sentence":"Davor: "+KEY,"next_sentence":"Danach"}
     r=call(client,idea(client,segments=[segment])["id"])
     assert r.status_code==422 and KEY not in r.text

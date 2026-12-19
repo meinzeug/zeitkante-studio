@@ -82,3 +82,11 @@ def test_visual_participation_is_explicit_and_needs_a_real_segment(client):
     bad = post(client, idea("Zeitmarke fehlt", afd_presence=evidence(role="visible_participant", segment_index=14)))
     assert brief(client, topic=None, length=None, idea_id=good)["afd_presence_check"]["status"] == "documented"
     assert brief(client, topic=None, length=None, idea_id=bad)["afd_presence_check"]["status"] == "unusable"
+
+
+def test_verified_parliament_domains_includes_other_states_and_rejects_suffixes():
+    from studio.editorial_profile import _official
+    assert _official("https://www.landtag.brandenburg.de/de/abgeordnete")
+    assert _official("https://www.bundesrat.de/DE/plenum/sitzungen.html")
+    assert not _official("https://www.landtag.brandenburg.de.example.test/de/abgeordnete")
+    assert not _official("https://www.landtag.brandenburg.de/de/abgeordnete?redirect=https://example.test")

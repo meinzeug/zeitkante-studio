@@ -217,7 +217,7 @@ function sourceRoute(q,key,video,provider) {
   return route("quellen",{platform,age_hours,metric:key,video,source:provider || platform+"_studio",back:video ? current() : null});
 }
 function ideaLink(i,q,page="thema") {
-  return route(page,{...context(q),idea:i.id});
+  return route(page,{...context(q),format:q.format,idea:i.id});
 }
 function proposal(q) {
   return route("thema",{...context(q),from:q.from});
@@ -542,7 +542,7 @@ async function editorial(q) {
   return [heading("Redaktion","Themen und Reihen",scope("redaktion",{...q,format},true)),
     channelProfile(candidates?.editorial_profile),section("Kandidaten nach Quellenlage und Wortwechsel"),
     candidates ? hint(candidates.ranking+" Vergleich nach Plattform, Format, Messalter, Thema und ähnlicher Schnittdauer.") : hint("Die Kandidatenprüfung ist derzeit nicht abrufbar."),
-    candidates?.items.length ? group(candidates.items.map(c=>candidateCard(c,q))) :
+    candidates?.items.length ? group(candidates.items.map(c=>candidateCard(c,{...q,format}))) :
       candidates ? hint("Noch keine dokumentierten Kandidaten.") : null,
     section("Themenkarten"),
     ideas.items.length ? group(ideas.items.map(i => link(ideaLink(i,q),"panel",kicker(rights[i.rights]),h(i.title,3),p(i.audience_question),hint(i.next_step)))) :
@@ -575,7 +575,7 @@ async function topic(q) {
     api("editorial/openrouter-status").catch(()=>null)]);
   const drafts = resultsForIdea.items.filter(d => d.source_url && d.source_url === i.source_url);
   const same = q.idea && drafts.find(x=>x.platform===context(q).platform);
-  const next = same ? route("produktion",{saved:same.id}) : route("produktion",{...context(q),idea:q.idea,from:q.from});
+  const next = same ? route("produktion",{saved:same.id}) : route("produktion",{...context(q),idea:q.idea,from:q.from,format:q.format});
   return [link("#redaktion","back",icon("back"),"Redaktion"),heading(i.title,i.reference ? "Recherchevorschlag aus dem Archiv" : "Themenkarte"),
     group(card(kicker(i.reference ? "Redaktionelle Prüffrage" : "Zuschauerfrage"),h(i.audience_question),i.reference ? hint(i.reference) : null,external("Primärquelle",i.source_url)),
       card(kicker("Nächster Schritt"),h(i.next_step),action("Briefing öffnen",next))),
