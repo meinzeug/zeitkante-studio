@@ -190,3 +190,36 @@ Testdatenbank. Keine echten Medien oder HTML-Antworten in Testprotokollen.
 - [Quellenrechte](QUELLENRECHTE.md) beschreibt die Importsperren, den Widerruf beim Anbieter sowie die getrennte Prüfung der Aufbewahrung. Die Sperrdatei muss unabhängig von Release und Datenbank geschützt bleiben. Nach dem Wechsel den erwarteten Zustand je Quelle über die authentifizierte Coverage-API prüfen.
 - Migration 005 fügt zwei Tabellen für anonymisierte Zuschauerfragen und deren Beitragsbezug hinzu. Die Rückwegprobe vergleicht auch die dort gespeicherten Zeilen. Beim Übergang von 004 müssen die neuen Tabellen leer sein. Die ausgelieferte Version und der Zeitpunkt der ersten Aufnahme einer Frage sind getrennt zu dokumentieren.
 - Nach jedem Wechsel eine frische Sicherung mit dem laufenden Release erzeugen, die externe Kopie mit den Migrationsdateien abgleichen und die Wiederherstellung ausschließlich isoliert testen. Erst danach redaktionelle Daten einspielen. Bei neu entstandenen Daten ist der frühere Dump allein kein verlustfreier Rückweg.
+
+## Optionale OpenRouter-Redaktionshilfe
+
+Standard ist aus. Der zentrale Studio-Dienst kann die Funktion unabhängig von
+allen Mess-, Import- und Produktionsabläufen aktivieren. Verwende nur
+einen für dieses Projekt vorgesehenen, auf Anbieterseite möglichst niedrig
+limitierten Schlüssel. Den Schlüssel als eigene reguläre Datei mit 0400 oder
+0600 außerhalb des Repositories und außerhalb des Webroots hinterlegen. Der
+Dienstbenutzer muss sie lesen können. Niemals Schlüssel in die Unit, das
+Repository, Befehlsargumente, Build-Artefakte, Diagnose oder Logs übernehmen.
+
+In der geschützten Dienstkonfiguration werden nur Schalter und Pfad gesetzt:
+
+```ini
+STUDIO_OPENROUTER_ENABLED=1
+STUDIO_OPENROUTER_MODEL=<ein explizit geprüftes Modell>
+STUDIO_OPENROUTER_PROVIDER=<ein explizit geprüfter Anbieter-Slug>
+STUDIO_OPENROUTER_API_KEY_FILE=<absoluter Pfad zur geschützten Schlüsseldatei>
+```
+
+Der Browser bleibt schreibgeschützt. Produktionsclient mit Schreibdienstkonto
+und für jeden Aufruf die öffentliche Primärquelle ausdrücklich bestätigen.
+Kein automatischer Start, kein stiller Anbieterwechsel, keine Wiederholung bei
+Provider-Fehler. Die serverseitige Grenze von sechs versuchten Requests in
+24 Stunden zählt auch fehlgeschlagene Provider-Aufrufe. Provider-Preisfilter
+ersetzen keine Abrechnungsgarantie. Keine privaten Zuschauer- oder Messdaten.
+
+Prüfreihenfolge: Rollen und Off-Zustand gegen isolierte Datenbank, passendes
+Release-Upgrade samt Rückweg, Status der konfigurierten Instanz, erst dann
+ein einzelner realer Aufruf. Der sichtbare Status „konfiguriert“ bestätigt
+keine Anbieter-Erreichbarkeit oder Gültigkeit des Schlüssels. Bei Fehler
+die Aktivierung zurücknehmen, vorhandene Produktion und Messungen weiterlaufen
+lassen und keine zweite Rechnung durch eine automatische Wiederholung erzeugen.

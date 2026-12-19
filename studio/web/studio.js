@@ -489,14 +489,62 @@ function questionCard(item,q) {
     details("Beiträge zur Frage",hint("Zuletzt erfasst am "+date(item.last_seen_at)),
       ...item.archive_ids.map(id=>link(route("beitrag",{id,back:"#redaktion"}),"more","Archivbeitrag "+id,icon("arrow")))));
 }
+const exchangeTypes={direct_exchange:"Direkter Wortwechsel",interjection_and_response:"Zwischenruf mit Antwort",opposing_statements:"Belegte Gegenpositionen"};
+const candidateStates={eligible_for_editorial_review:"Redaktionell prüfbar",needs_source:"Quelle fehlt",rights_unverified:"Rechte offen",needs_context:"Kontext offen"};
+function evidencePanel(e,full=false) {
+  if (!e) return null;
+  const r=e.recommendation;
+  const m=e.primary_metric;
+  return card(kicker("Messdaten, keine KI-Prognose"),
+    h(r ? "Vorschlag für einen Vergleichstest" : "Noch keine klare Empfehlung",3),
+    p(e.message),r ? hint((openingNames[r.opening_kind] || r.opening_kind)+" · "+number(r.median_gap_pp)+" Prozentpunkte Unterschied im beobachteten Median") : null,
+    full && m ? hint((m.metric==="stayed_to_watch" ? "Im Feed weitergeschaut" : "Zuschauerbindung")
+      +(m.position_seconds!=null ? " bei "+number(m.position_seconds)+" s" : "")+" · "+m.source+" · Datenstand "+date(e.data_as_of)) : null,
+    full && e.groups.length ? table(["Auftakt","Vergleichsvideos","Median"],e.groups.map(g=>[
+      openingNames[g.opening_kind] || g.opening_kind,number(g.n),number(g.median_percent)+" %"])) : null,
+    full && e.growth?.reason ? hint("Direkt zurechenbares Wachstum: "+e.growth.reason) : null,
+    full && r ? p(r.action) : null);
+}
+function channelProfile(profile,check) {
+  if (!profile) return null;
+  const labels={documented:"AfD-Mitwirkung belegt",missing:"AfD-Mitwirkung noch nicht belegt",unusable:"Beleg zur AfD-Mitwirkung nicht verwendbar"};
+  const e=check?.evidence;
+  return card(kicker("Kanalprofil"),h("Zeitkante · AfD-Schwerpunkt",3),
+    p(profile.presence_requirement),hint(profile.context_requirement),
+    check ? h(labels[check.status] || "Mitwirkung ungeprüft",4) : null,
+    check ? hint(check.reason) : null,
+    e ? p(e.name+" · Originalzeit "+number(e.start_seconds)+"–"+number(e.end_seconds)+" s") : null,
+    e ? external("Beleg zur Parteizugehörigkeit",e.affiliation_url) : null);
+}
+function candidateCard(c,q) {
+  const segments=c.exchange_segments || [];
+  return card(kicker(candidateStates[c.readiness.status] || "Prüfstatus offen"),h(c.title,3),
+    c.exchange_documented ? p(exchangeTypes[c.exchange_kind] || "Belegter Austausch") : null,
+    hint(c.evidence_reason),
+    c.afd_presence_check ? hint(c.afd_presence_check.reason) : null,
+    segments.length ? details("Originalstellen des Wortwechsels",...segments.map(x=>
+      p(x.speaker+" · "+number(x.start_seconds)+"–"+number(x.end_seconds)+" s")),
+      c.exchange_evidence_note ? p(c.exchange_evidence_note) : null) : null,
+    hint(c.opening_evidence.message),
+    c.opening_evidence.recommendation ? p(c.opening_evidence.recommendation.action) : null,
+    p(c.editorial_next_step),action("Themenkarte öffnen",ideaLink({id:c.idea_id},q)));
+}
 async function editorial(q) {
-  const [ideas,series,refs,questions,calendar] = await Promise.all([api("ideas"),api("series"),
-    api("videos",{kind:"VIDEO",has_source:true,limit:4}),api("editorial/questions"),api("editorial/calendar")]);
+  const ctx=context(q);
+  const format=["short","video","long"].includes(q.format) ? q.format : ctx.platform==="youtube" ? "short" : "video";
+  const [ideas,series,refs,questions,calendar,candidates] = await Promise.all([api("ideas"),api("series"),
+    api("videos",{kind:"VIDEO",has_source:true,limit:4}),api("editorial/questions"),api("editorial/calendar"),
+    api("candidate-assessments",{...ctx,format,limit:12}).catch(()=>null)]);
   const events={event:"Ereignis",follow_up:"Wiedervorlage",series_review:"Reihenprüfung"};
   const entries = calendar.items.map(e=>[
     date(e.at),events[e.kind],e.idea_id ? link(ideaLink({id:e.idea_id},q),"entry",e.title) : e.title,e.next_step
   ]);
-  return [heading("Redaktion","Themen und Reihen"),section("Themenkarten"),
+  return [heading("Redaktion","Themen und Reihen",scope("redaktion",{...q,format},true)),
+    channelProfile(candidates?.editorial_profile),section("Kandidaten nach Quellenlage und Wortwechsel"),
+    candidates ? hint(candidates.ranking+" Vergleich nach Plattform, Format, Messalter, Thema und ähnlicher Schnittdauer.") : hint("Die Kandidatenprüfung ist derzeit nicht abrufbar."),
+    candidates?.items.length ? group(candidates.items.map(c=>candidateCard(c,q))) :
+      candidates ? hint("Noch keine dokumentierten Kandidaten.") : null,
+    section("Themenkarten"),
     ideas.items.length ? group(ideas.items.map(i => link(ideaLink(i,q),"panel",kicker(rights[i.rights]),h(i.title,3),p(i.audience_question),hint(i.next_step)))) :
       hint("Noch keine gespeicherte Themenkarte."),
     section("Zuschauerfragen"),questions.items.length ? group(questions.items.map(i=>questionCard(i,q))) :
@@ -509,10 +557,23 @@ async function editorial(q) {
     refs.items.length ? section("Recherchevorschläge aus dem Archiv") : null,
     group(refs.items.map(v => link(proposal({...q,from:v.id}),"panel",kicker(v.topic || platforms[v.platform]),h(v.title,3),p("Was ist seitdem passiert?"),node("span","cta","Themenkarte öffnen",icon("arrow")))))];
 }
+function aiAvailability(status,idea) {
+  const available=status?.enabled && status?.configured;
+  const eligible=idea?.rights==="verified" && idea?.id;
+  return card(kicker("Optionale KI-Redaktionshilfe"),h("Auftaktstellen aus der Originalquelle",3),
+    p(available ? "Die Assistenz kann im Produktionsclient gezielt angefragt werden." :
+      status ? "Die Assistenz ist derzeit nicht betriebsbereit. Die Redaktion funktioniert ohne sie." :
+        "Der Status der Assistenz ist derzeit nicht abrufbar."),
+    hint("Der Browser bleibt schreibgeschützt. Erst öffentliche Quelle prüfen, dann am Original vergleichen. Es wird nichts automatisch übernommen oder veröffentlicht."),
+    available && eligible ? p("Themenkarten-ID: "+idea.id) : null,
+    available && !eligible ? hint("Nur gespeicherte Themenkarten mit bestätigter Quellenfreigabe können vorgeschlagen werden.") : null);
+}
 async function topic(q) {
   const i = await selectedTopic(q);
   if (!i) throw new Error("Themenkarte fehlt.");
-  const drafts = (await api("productions",{idea_id:q.idea})).items.filter(d => d.source_url && d.source_url === i.source_url);
+  const [resultsForIdea,ai] = await Promise.all([api("productions",{idea_id:q.idea}),
+    api("editorial/openrouter-status").catch(()=>null)]);
+  const drafts = resultsForIdea.items.filter(d => d.source_url && d.source_url === i.source_url);
   const same = q.idea && drafts.find(x=>x.platform===context(q).platform);
   const next = same ? route("produktion",{saved:same.id}) : route("produktion",{...context(q),idea:q.idea,from:q.from});
   return [link("#redaktion","back",icon("back"),"Redaktion"),heading(i.title,i.reference ? "Recherchevorschlag aus dem Archiv" : "Themenkarte"),
@@ -520,6 +581,7 @@ async function topic(q) {
       card(kicker("Nächster Schritt"),h(i.next_step),action("Briefing öffnen",next))),
     section("Prüfstand"),group(card(h("Verfahren und Rechte",3),p(stages[i.stage]+" · Rechte: "+rights[i.rights]),i.due_at ? hint("Wiedervorlage: "+date(i.due_at)) : null),
       card(h("Belege und Unsicherheit",3),p(i.supporting || "Bestätigung steht aus."),hint(i.objection || i.missing || "Gegenargument noch offen."))),
+    aiAvailability(ai,i),
     ...drafts.map(d => action("Gespeichertes Briefing zur selben Quelle · "+platforms[d.platform],route("produktion",{saved:d.id})))];
 }
 function download(name,content,type) {
@@ -551,7 +613,7 @@ async function production(q) {
     i ? h(i.title) : null,group(card(kicker(i?.reference ? "Prüffrage" : "Zuschauerfrage"),h(question),external("Primärquelle",i?.source_url || saved?.source_url)),
       card(kicker("Schnittentscheidung"),p(b.recommended_edit),match ? action("Schnittentwurf öffnen",route("entwurf",{id:match.id})) :
         action("Schnittentwurf öffnen",route("entwurf",{...ctx,idea:q.idea,from:q.from,format:q.format,topic:q.topic,brief:b.briefing_id})))),
-    openingStandard(),saved ? openingRecord(saved.decisions.opening) : null,
+    channelProfile(b.editorial_profile,b.afd_presence_check),openingStandard(),evidencePanel(b.opening_evidence,true),saved ? openingRecord(saved.decisions.opening) : null,
     section("Drei Einstiege"),group(hooks.map(x=>card(h(hookNames[x.type] || x.type,3),p(x.first_frame),
       hint(x.first_words || "Wortlaut aus der Quelle belegen."),p(x.payoff)))),
     details("Belege, Grenzen und Vorgaben",p(b.hypothesis),p(b.uncertainty),

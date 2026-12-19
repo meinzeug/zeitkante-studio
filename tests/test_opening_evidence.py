@@ -165,7 +165,12 @@ def test_confirmed_link_takes_precedence_over_reviewed_archive_and_unlinked_draf
     before=brief(client)
     assert before["opening_evidence"]["recommendation"]["opening_kind"]=="direct_original"
     d=client.post(URL+"productions",headers=W,json={"briefing_id":before["briefing_id"],"variant":"O-Ton",
-           "decisions":{"opening":{"kind":"direct_original","summary":"Originalsatz","duration_seconds":3}}})
+           "source_segments":[{"start_seconds":10,"end_seconds":13,"speaker":"Ada Beispiel",
+                               "original_quote":"Die Vorlage wird im Ausschuss beraten.",
+                               "previous_sentence":"Ich komme zum Verfahren.",
+                               "next_sentence":"Der Zeitplan folgt morgen."}],
+           "decisions":{"opening":{"kind":"direct_original","summary":"Originalsatz","duration_seconds":3,
+                                   "segment_indices":[0],"cut_rationale":"Der vollständige Satz benennt den nächsten Schritt."}}})
     assert d.status_code==200,d.text
     pid=d.json()["production_id"]
     assert brief(client)["opening_evidence"]["groups"]==before["opening_evidence"]["groups"]

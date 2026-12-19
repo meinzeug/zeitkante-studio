@@ -62,6 +62,10 @@ class Operations(unittest.TestCase):
             return {"stored":True}
         if path.startswith("/productions/") and not payload:
             return self.production
+        if path == "/editorial/openrouter-status":
+            return {"enabled": False, "configured": False}
+        if path == "/editorial/openrouter-suggestions":
+            return {"status": "suggested", "idea_id": payload["idea_id"], "suggestions": []}
         if path == "/briefing":
             return {"briefing_id":str(uuid4())}
         if path in ("/editorial/drafts", "/publications", "/measurements") or path.endswith("/checks"):
@@ -88,6 +92,20 @@ class Operations(unittest.TestCase):
         self.assertFalse(stderr.getvalue())
         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
         return json.loads(dest.read_text())
+
+    def test_editorial_ai_requires_confirmed_public_source_and_write_credential(self):
+        idea = str(uuid4())
+        self.assertEqual(self.invoke("ai-status"), {"enabled": False, "configured": False})
+        self.invoke("suggest-opening", "--idea-id", idea, output="suggestion.json", code=3)
+        self.invoke("suggest-opening", "--idea-id", "invalid", "--confirm-public-source", output="suggestion.json", code=3)
+        self.assertEqual(self.calls, [("/editorial/openrouter-status", None, None)])
+        args = ("suggest-opening", "--idea-id", idea, "--confirm-public-source")
+        result = self.invoke(*args, output="suggestion.json")
+        self.assertEqual(result["idea_id"], idea)
+        self.assertEqual(self.calls[-1], ("/editorial/openrouter-suggestions", None,
+            {"idea_id":idea,"confirm_public_source":True}))
+        self.invoke(*args, output="suggestion.json", code=3)
+        self.assertEqual(len(self.calls), 2)
 
     def test_status_uses_only_read_access_and_protects_output(self):
         (self.config / "write.token").unlink()

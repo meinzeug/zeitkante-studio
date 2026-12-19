@@ -145,3 +145,18 @@ segment_indices verweist nullbasiert auf die Originalstellen der
 Arbeitskopie bzw. des gespeicherten Quellbriefings, chronologisch und ohne
 Überlappung. Das Studio bewahrt die Stellen beim Entwurf auf. Ein Entwurf
 ist weder eine Veröffentlichung noch ein Beleg für bessere Zuschauerbindung.
+
+## Optionale KI-Vorschläge für belegte Einstiege
+
+Start mit `--beagle ai-status --output <private-status.json>`. Nur bei
+freigegebener öffentlicher Primärquelle dann gezielt
+`--beagle suggest-opening --idea-id <UUID> --confirm-public-source --output <private-ideen.json>`
+ausführen. Keine privaten Mitschnitte, Statistiken, Kommentare oder
+Zugangsdaten als Eingangsmaterial verwenden. Das Dashboard bleibt ein
+Lesezugang und enthält keinen Provider-Schlüssel.
+
+KI-Vorschläge immer am Original prüfen: Sprecher, vollständiger Satz, originale
+Zeitmarke, Gegenposition und Reihenfolge. Die Assistenz speichert oder
+veröffentlicht nichts. Gute Vorschläge werden bewusst als Schnittentscheidung
+übernommen und später anhand vergleichbarer Messdaten geprüft. Bei Ausfall
+oder versehentlicher Doppelanforderung nicht automatisch wiederholen.

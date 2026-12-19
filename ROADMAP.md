@@ -6,6 +6,8 @@ Stand: 19. Dezember 2026. Die private Dashboard-Abnahme erfolgte mit **0.2.0**. 
 
 Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen? Was haben wir im Schnitt geändert? Was hat sich danach messbar verändert?** Das Studio verbindet Recherche, Schnitt und spätere Auswertung, veröffentlicht aber selbst nichts.
 
+**Kanalprofil:** Zeitkante arbeitet mit AfD-Schwerpunkt. Bei neuen politischen Kandidaten soll eine AfD-Person im Original tatsächlich zu sehen oder zu hören sein. Eine Erwähnung im Titel, Transkript oder in der Gegenrede reicht nicht. Zugehörigkeit und Auftritt an der Primärquelle dokumentieren. Gegenrede, vollständige Aussagen und Aussagekontext bleiben erhalten. Die redaktionelle Ausrichtung ändert weder Messwerte noch deren Definitionen und behauptet keine offizielle Trägerschaft durch die Partei.
+
 - **Primär:** direkt einem Video zugerechnete Follower oder Abos je 1.000 Aufrufe. Zähler und Nenner müssen aus demselben definierten Datenstand und denselben Videos stammen. Immer auch absolute Zahlen, Median und Abdeckung anzeigen.
 - **Sekundär:** getrennt je Plattform Shares je 1.000 Aufrufe, Weitersehen im Shorts-Feed, Wiedergabedauer, Zuschauerbindung und wiederkehrende Zuschauer auf Kanalebene. Fehlende Werte sind nicht null, und eine Interaktion ist kein Zustimmungsnachweis.
 - **Vergleiche:** gleiches Messalter, ähnliche Dauer, Format und Thema, bezahlte und organische Reichweite getrennt, soweit belegbar. Unter fünf passenden Fällen nur eine Hypothese, keine Rangfolge. Ausreißer auf Nachrichtenlage, Quelle und Sprecher prüfen. Keine kausale Behauptung ohne geeigneten Test.

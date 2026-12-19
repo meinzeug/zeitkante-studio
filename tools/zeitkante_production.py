@@ -409,6 +409,17 @@ def execute(a):
     if a.cmd == "briefing":
         return connect().call("/briefing", params={k: getattr(a,k) for k in (
             "platform", "topic", "format", "duration_seconds", "age_hours", "idea_id", "archive_id")})
+    if a.cmd == "ai-status":
+        return connect().call("/editorial/openrouter-status")
+    if a.cmd == "suggest-opening":
+        require(a.confirm_public_source, "Zuerst die öffentliche Primärquelle prüfen und ausdrücklich bestätigen.")
+        try:
+            idea_id = str(UUID(a.idea_id))
+        except (ValueError,TypeError):
+            raise OperationError("Ungültige Themenkarten-ID.") from None
+        return connect(write=True).call("/editorial/openrouter-suggestions", payload={
+            "idea_id": idea_id, "confirm_public_source": True,
+        })
     if a.cmd == "save-variants":
         return connect(write=True).call("/editorial/drafts", payload=read(a.input, a.beagle))
     if a.cmd == "save-draft":
@@ -451,6 +462,10 @@ def main(argv=None):
     b.add_argument("--format", choices=["short", "long", "video"])
     b.add_argument("--duration-seconds", type=float)
     b.add_argument("--age-hours", type=float)
+    sub.add_parser("ai-status", help="Verfügbarkeit der KI-Assistenz ohne Provider-Anfrage prüfen")
+    ai = sub.add_parser("suggest-opening", help="Belegte Auftaktstellen vorschlagen, ohne Entwurf oder Veröffentlichung zu ändern")
+    ai.add_argument("--idea-id", required=True)
+    ai.add_argument("--confirm-public-source", action="store_true", help="Ausschließlich bestätigte öffentliche Quellsegmente übertragen")
     s = sub.add_parser("save-draft")
     s.add_argument("--briefing", required=True)
     s.add_argument("--variant", required=True)
