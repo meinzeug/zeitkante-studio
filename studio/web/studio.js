@@ -4,6 +4,13 @@ const view=$("view"),status=$("status"), nav=[...document.querySelectorAll("nav 
 const fmt=new Intl.NumberFormat("de-DE",{maximumFractionDigits:2});
 const berlin=new Intl.DateTimeFormat("de-DE",{timeZone:"Europe/Berlin",dateStyle:"medium",timeStyle:"short"});
 const date=x=>x ? berlin.format(new Date(x)) : "unbekannt";
+function publicationDate(v){
+ if(v.published_at_precision==="date" && v.published_on){
+  const [year,month,day]=v.published_on.split("-");
+  return day+"."+month+"."+year+" · Uhrzeit unbekannt";
+ }
+ return date(v.published_at);
+}
 const number=x=>x===null||x===undefined ? "nicht messbar" : fmt.format(x);
 let page="overview", serial=0, offset=0, keyword="", sort="newest", allow=null;
 const el=(tag,value,cls)=>{let n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n};
@@ -30,7 +37,7 @@ async function overview(q){
  const [coverage,b,ideas]=await Promise.all([api("coverage",{platform:q.platform,since:q.since}),brief(q),api("ideas")]);const c=coverage[q.platform];
  const top=ideas.items.slice(0,3).map(i=>card(i.title,p(i.audience_question),p("Dafür: "+(i.supporting||"offen"),"sub"),p("Dagegen: "+(i.objection||"offen"),"sub"),p("Nächster Schritt: "+i.next_step)));
  return [el("h2","Was lohnt sich als Nächstes?"),grid(...(top.length?top:[card("Themen",p("Noch keine belegte Themenkarte angelegt."))]),card("Was schneiden?",p(b.recommended_edit)),card("Woran erkenne ich die Wirkung?",p(b.next_test.comparison),p(b.uncertainty,"warning"))),
- el("h2","Messwerte"),p(c.video_count+" Videos und "+c.photo_count+" Fotos im gewählten Veröffentlichungszeitraum. Briefingwerte: "+q.age_hours+" Stunden Messalter, "+b.sample_size+" passende Videos.","sub"),
+ el("h2","Messwerte"),p(c.video_count+" Videos und "+c.photo_count+" Fotos im gewählten Veröffentlichungszeitraum; "+c.date_only_video_count+" Videos ohne genaue Uhrzeit. Briefingwerte: "+q.age_hours+" Stunden Messalter, "+b.sample_size+" passende Videos.","sub"),
  grid(rateCard("Abos/Follower je 1.000 Aufrufe",b.metrics.followers_per_1000_views),rateCard("Geteilt je 1.000 Aufrufe",b.metrics.shares_per_1000_views),rateCard("Kommentare je 1.000 Aufrufe",b.metrics.comments_per_1000_views))];
 }
 async function archive(q){
@@ -39,7 +46,7 @@ async function archive(q){
  const sorting=el("select");sorting.setAttribute("aria-label","Sortierung");for(const [v,t] of [["newest","Neueste"],["oldest","Älteste"],["title","Titel A–Z"]]){let option=el("option",t);option.value=v;option.selected=v===sort;sorting.append(option)}sorting.addEventListener("change",()=>{sort=sorting.value;offset=0;void render()});
  const actions=el("div",null,"actions");actions.append(search,sorting);
  const button=(label,fn)=>{let b=el("button",label);b.type="button";b.addEventListener("click",fn);return b};
- const rows=samples.items.map(v=>[button(v.title,async()=>{try{const [res,d]=await Promise.all([api("videos/"+v.id),api("videos/"+v.id+"/diagnosis",{hours:q.age_hours})]);detail.replaceChildren(card(v.title,p("Plattform-ID: "+v.video_id),link("Video öffnen",v.url),p("Datenstand getrennt vom Abruf; keine Addition kumulierter Werte.","sub"),table(["Quelle","Kennzahl","Wert","Datenstand","Abruf"],res.measurements.slice(0,30).map(m=>[m.source,metricLabel(m.metric),number(m.value)+" "+m.unit,date(m.as_of),date(m.fetched_at)])),p(d.time_intervals_reason||"")));detail.scrollIntoView({block:"start"});}catch(e){status.textContent=e.message}}),v.format,date(v.published_at),v.duration_seconds===null?"–":number(v.duration_seconds)+" s"]);
+ const rows=samples.items.map(v=>[button(v.title,async()=>{try{const [res,d]=await Promise.all([api("videos/"+v.id),api("videos/"+v.id+"/diagnosis",{hours:q.age_hours})]);detail.replaceChildren(card(v.title,p("Plattform-ID: "+v.video_id),link("Video öffnen",v.url),p("Datenstand getrennt vom Abruf; keine Addition kumulierter Werte.","sub"),table(["Quelle","Kennzahl","Wert","Datenstand","Abruf"],res.measurements.slice(0,30).map(m=>[m.source,metricLabel(m.metric),number(m.value)+" "+m.unit,date(m.as_of),date(m.fetched_at)])),p(d.time_intervals_reason||"")));detail.scrollIntoView({block:"start"});}catch(e){status.textContent=e.message}}),v.format,publicationDate(v),v.duration_seconds===null?"–":number(v.duration_seconds)+" s"]);
  if(offset>0)actions.append(button("Zurück",()=>{offset=Math.max(0,offset-30);void render()}));
  if(offset+30<samples.total)actions.append(button("Weitere Videos",()=>{offset+=30;void render()}));
  return [el("h2","Videoarchiv"),p(samples.total+" Einträge","sub"),actions,table(["Titel","Format","Veröffentlicht","Dauer"],rows),detail];

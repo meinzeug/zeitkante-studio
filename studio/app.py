@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from .db import connection, migrate
 from .schema import (
-    CSVImport, Experiment, ExportResult, Idea, MeasurementBatch, Platform, Production,
+    BERLIN, CSVImport, Experiment, ExportResult, Idea, MeasurementBatch, Platform, Production,
     Publication, SourceEvent, Video, VideoBatch,
 )
 from .store import (
@@ -33,7 +33,7 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.1.0"
+VERSION="0.1.1"
 MAX_BODY=3_000_000
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
 bearer=HTTPBearer(auto_error=False)
@@ -185,6 +185,24 @@ def health():
             "measurement_jobs":{r["state"]:r["n"] for r in jobs},"overdue_jobs":overdue}
 
 
+def publication_bounds(since,until):
+    # A date-only observation qualifies for a timed interval only when the
+    # whole Berlin day is within it. No UTC midnight is stored or emitted.
+    where=[]; params=[]
+    for direction,bound in ((">=",since),("<=",until)):
+        if bound is None:
+            continue
+        if bound.tzinfo is None or bound.utcoffset() is None:
+            raise HTTPException(422,"Zeitfilter benötigt eine Zeitzone.")
+        if direction==">=":
+            anchor="(published_on::timestamp AT TIME ZONE 'Europe/Berlin')"
+        else:
+            anchor="(((published_on+1)::timestamp AT TIME ZONE 'Europe/Berlin') - interval '1 microsecond')"
+        where.append(f"(published_at {direction} %s OR (published_at IS NULL AND {anchor} {direction} %s))")
+        params.extend((bound,bound))
+    return where,params
+
+
 @api.get("/videos")
 def videos(platform: Platform | None=None, topic: str | None=None, format: str | None=None,
            q: Annotated[str | None,Query(max_length=150)]=None,
@@ -197,13 +215,11 @@ def videos(platform: Platform | None=None, topic: str | None=None, format: str |
             where.append(key+"=%s");params.append(val)
     if q:
         where.append("title ILIKE %s");params.append("%"+q+"%")
-    for condition,value in (("published_at >= %s",since),("published_at <= %s",until)):
-        if value is not None:
-            if value.tzinfo is None:
-                raise HTTPException(422,"Zeitfilter benötigt eine Zeitzone.")
-            where.append(condition);params.append(value)
+    time_where,time_params=publication_bounds(since,until)
+    where.extend(time_where);params.extend(time_params)
     predicate=(" WHERE "+" AND ".join(where)) if where else ""
-    order={"newest":"published_at DESC,id DESC","oldest":"published_at,id","title":"lower(title),id"}[sort]
+    order={"newest":"published_on DESC,published_at DESC NULLS LAST,id DESC",
+           "oldest":"published_on,published_at ASC NULLS LAST,id", "title":"lower(title),id"}[sort]
     with connection() as db:
         n=db.execute("SELECT count(*) AS n FROM videos"+predicate,params).fetchone()["n"]
         items=db.execute("SELECT * FROM videos"+predicate+" ORDER BY "+order+" LIMIT %s OFFSET %s",[*params,limit,offset]).fetchall()
@@ -215,7 +231,7 @@ def insert_videos(db,items):
     for video in items:
         row=upsert_video(db,video)
         if not row:
-            raise HTTPException(409,"Plattform-ID existiert bereits mit anderem Medientyp.")
+            raise HTTPException(409,"Plattform-ID existiert bereits mit anderem Medientyp oder widersprüchlichem Veröffentlichungsdatum.")
         inserted+=int(row["inserted"]);updated+=int(not row["inserted"]);ids.append(row["id"])
     return {"inserted":inserted,"matched":updated,"ids":ids}
 
@@ -323,21 +339,15 @@ def measurements(data: MeasurementBatch):
 def coverage(platform: Platform | None=None, source: str | None=None,
              since: datetime | None=None, until: datetime | None=None,
              include_missing: bool=False):
-    for timestamp in (since,until):
-        if timestamp and timestamp.tzinfo is None:
-            raise HTTPException(422,"Zeitfilter benötigt eine Zeitzone.")
+    time_where,time_params=publication_bounds(since,until)
     platforms=[platform] if platform else ["tiktok","youtube"]
     if source and source not in SOURCE_PLATFORM:
         raise HTTPException(422,"Unbekannte Quelle.")
     result={}
     with connection() as db:
         for p in platforms:
-            where="platform=%s"; args=[p]
-            if since:
-                where+=" AND published_at >= %s";args.append(since)
-            if until:
-                where+=" AND published_at <= %s";args.append(until)
-            vids=db.execute("SELECT id,video_id,channel_id,kind FROM videos WHERE "+where,args).fetchall()
+            where=" AND ".join(["platform=%s",*time_where])
+            vids=db.execute("SELECT id,video_id,channel_id,kind,published_at_precision FROM videos WHERE "+where,[p,*time_params]).fetchall()
             valid=[v for v in vids if v["kind"]=="VIDEO"]
             ids={v["id"] for v in valid}
             rows=db.execute("""SELECT source,metric,video_pk,max(fetched_at) AS fetched_at,max(as_of) AS as_of
@@ -368,6 +378,7 @@ def coverage(platform: Platform | None=None, source: str | None=None,
                 ORDER BY channel_id,source,metric,definition,unit,kind,period_start,period_end,
                          coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 200""",(p,)).fetchall()
             result[p]={"video_count":len(ids),"photo_count":len(vids)-len(ids),"sources":source_states,
+                       "date_only_video_count":sum(v["published_at_precision"]=="date" for v in valid),
                        "channel_observations":channel}
     return result
 
@@ -443,19 +454,30 @@ def record_publication(data: Publication):
             raise HTTPException(409,"Plattform unterscheidet sich vom verwendeten Briefing.")
         if data.platform=="youtube" and data.format=="short" and (not check["duration_seconds"] or check["duration_seconds"]>180):
             raise HTTPException(409,"Ein YouTube-Short darf insgesamt maximal 180 Sekunden dauern.")
-        existing=video_identity(db,data.platform,data.channel_id,data.video_id)
+        existing=video_identity(db,data.platform,data.channel_id,data.video_id,for_update=True)
         if existing and existing["kind"]!="VIDEO":
             raise HTTPException(409,"Plattform-ID gehört zu einem Foto.")
-        if existing and abs((existing["published_at"]-data.published_at).total_seconds())>1:
-            raise HTTPException(409,"Zeitpunkt stimmt nicht mit dem bestehenden Archiv überein.")
         if existing:
             pk=existing["id"]
+            if existing["published_on"]!=data.published_at.astimezone(BERLIN).date():
+                raise HTTPException(409,"Veröffentlichungstag stimmt nicht mit dem bestehenden Archiv überein.")
+            if existing["published_at"] is None:
+                db.execute("UPDATE videos SET published_at=%s WHERE id=%s",(data.published_at,pk))
+                publication_time=data.published_at
+            elif abs((existing["published_at"]-data.published_at).total_seconds())>1:
+                raise HTTPException(409,"Zeitpunkt stimmt nicht mit dem bestehenden Archiv überein.")
+            else:
+                publication_time=existing["published_at"]
         else:
             if not data.title:
                 raise HTTPException(422,"Titel für eine neue Veröffentlichung erforderlich.")
-            pk=upsert_video(db,Video(platform=data.platform,channel_id=data.channel_id,video_id=data.video_id,url=data.url,
+            saved=upsert_video(db,Video(platform=data.platform,channel_id=data.channel_id,video_id=data.video_id,url=data.url,
                     published_at=data.published_at,title=data.title,format=data.format,
-                    duration_seconds=data.duration_seconds or check["duration_seconds"],topic=data.topic))["id"]
+                    duration_seconds=data.duration_seconds or check["duration_seconds"],topic=data.topic))
+            if not saved:
+                raise HTTPException(409,"Konflikt mit gleichzeitig importiertem Archivvideo.")
+            pk=saved["id"]
+            publication_time=video_identity(db,data.platform,data.channel_id,data.video_id)["published_at"]
         publication=db.execute("""INSERT INTO publications(video_pk,production_id,file_sha256) VALUES (%s,%s,%s)
            ON CONFLICT(video_pk) DO NOTHING RETURNING video_pk""",(pk,id,data.file_sha256)).fetchone()
         if not publication:
@@ -463,7 +485,7 @@ def record_publication(data: Publication):
             if previous["production_id"]!=id or previous["file_sha256"]!=data.file_sha256:
                 raise HTTPException(409,"Veröffentlichung ist bereits anders zugeordnet.")
         for hours in AGES:
-            due=data.published_at+timedelta(hours=hours)
+            due=publication_time+timedelta(hours=hours)
             db.execute("INSERT INTO measurement_jobs(video_pk,age_hours,due_at,available_at) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",(pk,hours,due,due))
         jobs=db.execute("SELECT id,age_hours,due_at,state FROM measurement_jobs WHERE video_pk=%s ORDER BY age_hours",(pk,)).fetchall()
     return {"production_id":id,"video_id":data.video_id,"archive_id":pk,"jobs":jobs,"linked_new":bool(publication)}
@@ -485,6 +507,7 @@ def claim_jobs(limit: Annotated[int,Query(ge=1,le=25)]=5):
         items=db.execute("""
            WITH ready AS (SELECT id FROM measurement_jobs WHERE available_at<=now() AND
               (state='pending' OR (state='leased' AND leased_until<=now()))
+              AND EXISTS(SELECT 1 FROM videos WHERE id=measurement_jobs.video_pk AND published_at IS NOT NULL)
               ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT %s)
             UPDATE measurement_jobs j SET state='leased', attempts=j.attempts+1,
               lease_id=%s,leased_until=now()+interval '10 minutes'
@@ -585,7 +608,9 @@ def weekly():
         for p in ("tiktok","youtube"):
             results=db.execute("""SELECT id,content FROM experiments WHERE content->>'platform'=%s
                                    AND created_at >= %s ORDER BY created_at DESC LIMIT 20""",(p,cutoff)).fetchall()
-            count=db.execute("SELECT count(*) AS n FROM videos WHERE platform=%s AND kind='VIDEO' AND published_at BETWEEN %s AND %s",(p,cutoff,now)).fetchone()["n"]
+            time_where,time_params=publication_bounds(cutoff,now)
+            count=db.execute("SELECT count(*) AS n FROM videos WHERE platform=%s AND kind='VIDEO' AND "+
+                             " AND ".join(time_where),[p,*time_params]).fetchone()["n"]
             complete=next((x["content"]["result"] for x in results if x["content"]["state"]=="completed" and x["content"].get("result")),None)
             upcoming=next((x["content"]["change"] for x in results if x["content"]["state"]=="planned"),None)
             out[p]={"published_video_count":count,"keep":complete,
@@ -602,6 +627,9 @@ def diagnosis(id: int,hours: Annotated[float,Query(gt=0,le=10000)]=24):
         v=require_video(db,id)
         if v["kind"]=="PHOTO":
             return {"video_id":v["video_id"],"status":"kein_video","stages":[]}
+        if v["published_at"] is None:
+            return {"video_id":v["video_id"],"status":"nur_veroeffentlichungsdatum","stages":[],
+                    "time_intervals":None,"time_intervals_reason":"Veröffentlichungsuhrzeit unbekannt; kein Stundenvergleich möglich."}
         tol=max(5/60,min(2,hours*.1))
         this=db.execute("""SELECT * FROM observations WHERE video_pk=%s AND kind='cumulative'
                            AND age_hours BETWEEN %s AND %s ORDER BY as_of DESC,fetched_at DESC,id DESC""",(id,hours-tol,hours+tol)).fetchall()

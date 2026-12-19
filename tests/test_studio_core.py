@@ -215,3 +215,105 @@ def test_auth_precedes_parsing_and_retention_points(client):
     view=client.get(f"/api/v1/videos/{id}/diagnosis?hours=24",headers=R).json()
     assert [p["position_seconds"] for p in view["time_intervals"]["points"]]==[0,10,20]
     assert view["time_intervals_reason"] is None
+
+
+def day_only(id="calendar-1", day="2026-12-10"):
+    return {**video(id), "published_at":None, "published_on":day, "published_at_precision":"date"}
+
+
+def test_calendar_publication_archive_filters_and_measurements(client):
+    date_id=add(client,[day_only()])["ids"][0]
+    exact_id=add(client,[video("exact-same-day")])["ids"][0]
+    newer=day_only("day-newer","2026-12-11")
+    add(client,[newer])
+    stable=add(client,[day_only()])
+    assert stable["matched"]==1 and stable["ids"]==[date_id]
+    detail=client.get(f"/api/v1/videos/{date_id}",headers=R).json()
+    assert detail["video"]["published_at"] is None
+    assert detail["video"]["published_on"]=="2026-12-10"
+    assert detail["video"]["published_at_precision"]=="date"
+    exact=client.get(f"/api/v1/videos/{exact_id}",headers=R).json()["video"]
+    assert exact["published_at_precision"]=="exact" and exact["published_on"]=="2026-12-10"
+    assert exact["published_at"].startswith("2026-12-10T10:00:00")
+    archive=client.get("/api/v1/videos",headers=R).json()["items"]
+    assert [v["video_id"] for v in archive]==["day-newer","exact-same-day","calendar-1"]
+    filtered=client.get("/api/v1/videos",headers=R,params={
+        "since":"2026-12-10T00:00:00+01:00","until":"2026-12-10T23:59:59.999999+01:00"
+    }).json()["items"]
+    assert [v["video_id"] for v in filtered]==["exact-same-day","calendar-1"]
+    within_hours=client.get("/api/v1/videos",headers=R,params={
+        "since":"2026-12-10T10:00:00+01:00","until":"2026-12-10T12:00:00+01:00"
+    }).json()["items"]
+    assert [v["video_id"] for v in within_hours]==["exact-same-day"]
+    sample=metric("calendar-1","views",43)
+    assert observe(client,[sample])["inserted"]==1
+    observe(client,[dict(sample,age_hours=24)],422)
+    observe(client,[dict(sample,as_of="2026-12-09T15:00:00+00:00")],422)
+    observations=client.get(f"/api/v1/videos/{date_id}",headers=R).json()["measurements"]
+    assert len(observations)==1 and observations[0]["age_hours"] is None and observations[0]["as_of"]
+    coverage=client.get("/api/v1/coverage?platform=tiktok",headers=R).json()["tiktok"]
+    assert coverage["date_only_video_count"]==2
+    assert coverage["sources"]["metricool"]["metrics"]["views"]["available"]==1
+    assert client.get("/api/v1/briefing?platform=tiktok&age_hours=24",headers=R).json()["sample_size"]==0
+    diagnosis=client.get(f"/api/v1/videos/{date_id}/diagnosis?hours=24",headers=R).json()
+    assert diagnosis["status"]=="nur_veroeffentlichungsdatum" and "unbekannt" in diagnosis["time_intervals_reason"]
+    assert client.get("/api/v1/measurement-jobs",headers=R).json()["items"]==[]
+
+
+def test_calendar_upgrade_preserves_identity_berlin_day_and_exact_data(client):
+    item=day_only("summer-1","2026-07-14")
+    id=add(client,[item])["ids"][0]
+    # The UTC date differs from the Berlin calendar day during summer time.
+    exact_at="2026-07-13T22:30:00Z"
+    assert add(client,[{**item,"published_at":exact_at,"published_at_precision":"exact"}])["ids"]==[id]
+    assert add(client,[item])["matched"]==1
+    r=client.get(f"/api/v1/videos/{id}",headers=R).json()["video"]
+    assert r["published_on"]=="2026-07-14" and r["published_at_precision"]=="exact"
+    assert r["published_at"].startswith("2026-07-13T22:30:00")
+    add(client,[day_only("summer-1","2026-07-13")],409)
+    add(client,[{**item,"published_on":"2026-07-13","published_at":exact_at,"published_at_precision":"exact"}],422)
+    add(client,[{**item,"published_at":exact_at}],422)
+    add(client,[{**item,"published_on":None}],422)
+    add(client,[{**item,"published_at":exact_at,"published_at_precision":"exact","title":"Verified"}])
+    later=dict(metric("summer-1"),as_of="2026-07-14T22:30:00Z",fetched_at="2026-07-14T22:31:00Z")
+    assert observe(client,[later])["inserted"]==1
+    assert client.get("/api/v1/briefing?platform=tiktok&age_hours=24",headers=R).json()["sample_size"]==1
+
+
+def test_calendar_publication_job_requires_exact_timestamp(client):
+    item={**day_only("oldYTshort"),"platform":"youtube","channel_id":"UCsynthetic","url":"https://youtu.be/oldYTshort"}
+    id=add(client,[item])["ids"][0]
+    b=client.get("/api/v1/briefing?platform=youtube&format=short",headers=R).json()
+    p=client.post("/api/v1/productions",headers=W,json={"briefing_id":b["briefing_id"],"variant":"O-Ton"}).json()
+    pid=p["production_id"]
+    checksum="a"*64
+    r=client.post(f"/api/v1/productions/{pid}/checks",headers=W,
+                  json={"file_sha256":checksum,"status":"passed","duration_seconds":60,
+                        "checks":[{"name":"synthetisch","status":"passed"}]})
+    assert r.status_code==200,r.text
+    payload={"production_id":pid,"file_sha256":checksum,"platform":"youtube",
+             "channel_id":"UCsynthetic","video_id":"oldYTshort","url":"https://youtu.be/oldYTshort"}
+    assert client.post("/api/v1/publications",headers=W,json={**payload,"published_at":None}).status_code==422
+    assert client.post("/api/v1/publications",headers=W,json={**payload,"published_at":"2026-12-11T00:00:00Z"}).status_code==409
+    assert client.get("/api/v1/measurement-jobs",headers=R).json()["items"]==[]
+    reply=client.post("/api/v1/publications",headers=W,json={**payload,"published_at":iso(D)})
+    assert reply.status_code==200,reply.text
+    data=reply.json()
+    assert data["archive_id"]==id and len(data["jobs"])==6
+    assert data["jobs"][0]["due_at"].startswith("2026-12-10T11:00:00")
+
+
+def test_calendar_csv_and_older_exact_insert_compatibility(client):
+    r=client.post("/api/v1/videos/import",headers=W,json={
+        "content":"id,title,url,datum\\ncsv-day,Fall,https://example.test/a,2026-12-19\\n".replace("\\n","\n"),
+        "mapping":{"video_id":"id","published_on":"datum"},"defaults":{"platform":"youtube","channel_id":"UCsynthetic"},
+        "preview":False,
+    })
+    assert r.status_code==200,r.text
+    assert client.get(f"/api/v1/videos/{r.json()['ids'][0]}",headers=R).json()["video"]["published_at"] is None
+    with connection() as db:
+        # Legacy exact-only INSERT column list still works during version transition.
+        x=db.execute("""INSERT INTO videos(platform,channel_id,video_id,url,published_at,title,kind,format)
+                        VALUES ('youtube','UCsynthetic','old-schema-write','https://example.test/legacy',%s,'Test','VIDEO','short')
+                        RETURNING published_on,published_at_precision""",(D,)).fetchone()
+        assert x["published_on"].isoformat()=="2026-12-10" and x["published_at_precision"]=="exact"

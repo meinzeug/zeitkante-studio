@@ -7,6 +7,7 @@ from statistics import median
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from psycopg.types.json import Jsonb
 from fastapi import HTTPException
+from .schema import BERLIN
 
 
 AGES = (1, 6, 24, 72, 168, 672)
@@ -40,13 +41,14 @@ def upsert_video(db, item):
                 source_segments=Jsonb(args["source_segments"]) if args["source_segments"] is not None else None,
                 attributes=Jsonb(args["attributes"]) if args["attributes"] is not None else None)
     return db.execute("""
-        INSERT INTO videos(platform,channel_id,video_id,url,published_at,title,kind,format,
+        INSERT INTO videos(platform,channel_id,video_id,url,published_at,published_on,title,kind,format,
              duration_seconds,topic,source_url,source_id,source_segments,group_key,attributes)
-        VALUES (%(platform)s,%(channel_id)s,%(video_id)s,%(url)s,%(published_at)s,%(title)s,%(kind)s,%(format)s,
+        VALUES (%(platform)s,%(channel_id)s,%(video_id)s,%(url)s,%(published_at)s,%(published_on)s,%(title)s,%(kind)s,%(format)s,
              %(duration_seconds)s,%(topic)s,%(source_url)s,%(source_id)s,coalesce(%(source_segments)s,'[]'::jsonb),%(group_key)s,
              coalesce(%(attributes)s,'{}'::jsonb))
         ON CONFLICT(platform,channel_id,video_id) DO UPDATE SET
           url=excluded.url,title=excluded.title,
+          published_at=coalesce(videos.published_at,excluded.published_at),
           format=CASE WHEN excluded.format='video' THEN videos.format ELSE excluded.format END,
           duration_seconds=coalesce(excluded.duration_seconds,videos.duration_seconds),
           topic=coalesce(excluded.topic,videos.topic),
@@ -55,13 +57,16 @@ def upsert_video(db, item):
           source_segments=CASE WHEN %(source_segments)s::jsonb IS NULL THEN videos.source_segments ELSE excluded.source_segments END,
           group_key=coalesce(excluded.group_key,videos.group_key),
           attributes=videos.attributes || excluded.attributes
-        WHERE videos.kind=excluded.kind
+        WHERE videos.kind=excluded.kind AND videos.published_on=excluded.published_on
+          AND (videos.published_at IS NULL OR excluded.published_at IS NULL
+              OR abs(extract(epoch FROM (videos.published_at-excluded.published_at)))<=1)
         RETURNING id, video_id,(xmax=0) AS inserted
     """,args).fetchone()
 
 
-def video_identity(db, platform, channel, id):
-    return db.execute("SELECT id,published_at,kind,duration_seconds FROM videos WHERE platform=%s AND channel_id=%s AND video_id=%s",
+def video_identity(db, platform, channel, id, *, for_update=False):
+    return db.execute("SELECT id,published_at,published_on,published_at_precision,kind,duration_seconds FROM videos"
+                      " WHERE platform=%s AND channel_id=%s AND video_id=%s" + (" FOR UPDATE" if for_update else ""),
                       (platform,channel,id)).fetchone()
 
 
@@ -74,7 +79,12 @@ def measurement_args(db, item):
             raise HTTPException(422,"Messwert kann keinem importierten Video zugeordnet werden.")
         if item.position_seconds is not None and video["duration_seconds"] and item.position_seconds>video["duration_seconds"]:
             raise HTTPException(422,"Zeitposition liegt hinter dem Videoende.")
-        if item.as_of:
+        if video["published_at"] is None:
+            if item.age_hours is not None:
+                raise HTTPException(422,"Für ein stundenbasiertes Messalter fehlt die genaue Veröffentlichungsuhrzeit.")
+            if item.as_of and item.as_of.astimezone(BERLIN).date() < video["published_on"]:
+                raise HTTPException(422,"Der belegte Datenstand liegt vor dem Veröffentlichungstag.")
+        elif item.as_of:
             derived_age=(item.as_of-video["published_at"]).total_seconds()/3600
             if derived_age<0:
                 raise HTTPException(422,"Datenstand liegt vor Veröffentlichung.")
@@ -158,7 +168,7 @@ def pair_rate(row_sets, numerator):
 def comparison(db, *, platform, format, topic, duration_seconds, hours, before=None, exclude=None):
     if not hours:
         return []
-    where=["v.kind='VIDEO'","v.platform=%s"]
+    where=["v.kind='VIDEO'","v.platform=%s","v.published_at IS NOT NULL"]
     params=[platform]
     for key,value in (("format",format),("topic",topic)):
         if value is not None:

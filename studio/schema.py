@@ -1,6 +1,10 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, AfterValidator, model_validator
+
+BERLIN = ZoneInfo("Europe/Berlin")
+
 
 def utc(v: datetime):
     if v.tzinfo is None or v.utcoffset() is None:
@@ -38,7 +42,9 @@ class Video(Model):
     channel_id: Key
     video_id: Key
     url: HttpUrl
-    published_at: Aware
+    published_at: Aware | None = None
+    published_on: date | None = None
+    published_at_precision: Literal["exact","date"] | None = None
     title: Annotated[str, Field(min_length=1,max_length=500)]
     kind: Literal["VIDEO","PHOTO"] = "VIDEO"
     format: Literal["short","long","video","photo"] = "video"
@@ -62,6 +68,17 @@ class Video(Model):
 
     @model_validator(mode="after")
     def kind_matches(self):
+        actual="exact" if self.published_at is not None else "date"
+        if self.published_at_precision and self.published_at_precision!=actual:
+            raise ValueError("Zeitangabe und Veröffentlichungsgenauigkeit widersprechen einander")
+        if self.published_at is not None:
+            berlin_day=self.published_at.astimezone(BERLIN).date()
+            if self.published_on is not None and self.published_on!=berlin_day:
+                raise ValueError("Veröffentlichungsdatum stimmt nicht mit dem Berliner Kalendertag überein")
+            self.published_on=berlin_day
+        elif self.published_on is None:
+            raise ValueError("Exakte Veröffentlichungszeit oder ein belegtes Datum ist erforderlich")
+        self.published_at_precision=actual
         if self.kind == "PHOTO" and (self.duration_seconds is not None or self.format!="photo"):
             raise ValueError("Fotos haben keine Dauer und Format photo")
         if self.kind == "VIDEO" and self.format=="photo":
