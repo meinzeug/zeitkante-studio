@@ -252,3 +252,35 @@ def test_calendar_dates_in_questions_and_changed_archive_source(client):
         db.execute("UPDATE videos SET source_url=%s WHERE id=%s",("https://example.test/changed",a))
     save(client,ED+"drafts",choices(b),expected=409)
     assert get(client,"productions")["items"]==[]
+
+
+def opening_fixture(**updates):
+    return {"kind":"context_summary","summary":"Zwei Positionen in vollständigen Sätzen",
+            "duration_seconds":16,"segment_indices":[0,1],"cut_rationale":"Zwei Begründungen vor dem eigentlichen Dialog.",
+            **updates}
+
+
+def test_opening_records_and_reuses_original_cut_points(client):
+    b=brief(client,idea(client))
+    data={**choices(b),"opening":opening_fixture()}
+    saved=save(client,ED+"drafts",data)
+    record=saved["decisions"]["opening"]
+    assert record["kind"]=="context_summary" and record["duration_seconds"]==16
+    assert [s["original_quote"] for s in record["source_segments"]]==[QUOTE,OTHER]
+    assert save(client,ED+"drafts",data)==saved
+    item=get(client,"productions/"+saved["production_id"])["production"]
+    assert item["decisions"]["opening"]==record
+    assert get(client,"measurement-jobs")["items"]==[]
+    for bad in ([0,0],[1,0],[0,2]):
+        save(client,ED+"drafts",{**data,"opening":opening_fixture(segment_indices=bad)},expected=422)
+
+
+def test_generic_client_can_save_same_opening_but_not_fake_source(client):
+    b=brief(client,idea(client))
+    p={"briefing_id":b["briefing_id"],"variant":"Schnittentwurf",
+       "source_segments":b["source_segments"],"decisions":{"opening":opening_fixture()}}
+    saved=save(client,"productions",p)
+    assert saved["decisions"]["opening"]["source_segments"]==b["source_segments"]
+    bad={**p,"source_segments":[{**p["source_segments"][0],"speaker":None},p["source_segments"][1]]}
+    save(client,"productions",bad,expected=422)
+    save(client,"productions",{**p,"source_segments":[]},expected=422)

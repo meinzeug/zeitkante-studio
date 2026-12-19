@@ -30,6 +30,16 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 | Technisch geprüft, reale Kette teilweise offen | Zuschauerfragen, Serien und Kalender | Fragen ohne personenbezogene Profile bündeln, Wiederholungen und eigene Antworten herausfiltern. Der Wortlaut, Was wurde daraus? und Ihr fragt, Zeitkante prüft als editierbare Reihen. Eine echte Zuschauerfrage bis zur Themenkarte, Quelle, Wiedervorlage und geprüftem unveröffentlichten Entwurf verfolgen. |
 | Desktop und Mobilbrowser geprüft, Produktionsabnahme offen | Nutzungsabnahme und Bedienung | Übersicht, Archiv, Vergleich, Redaktion, Produktion und Diagnosen auf schmalem Smartphone und Desktop durchklicken. Suche, Tastatur, Fehler, leere Datenquellen, Quelllinks und Leserechte testen. Originalsprecher, Bild und Schnittmarken in der Vorschau verständlich. |
 
+### P1a: Optionale KI-Redaktionshilfe
+
+| Status | Arbeitspaket | Abnahme |
+|---|---|---|
+| In Arbeit | OpenRouter für quellengestützte Vorschläge | Nur auf ausdrücklichen Aufruf und mit bestätigter öffentlicher Primärquelle. Die KI wählt aus bereits belegten Originalstellen. Jede Empfehlung verweist auf Wortlaut, Sprecher und Zeitmarke. Unbekannte Stellen, unvollständige Aussagen und sinnentstellende Vorschläge nicht übernehmen. |
+| Geplant | Auswahl und Vergleich im Schnittbriefing | Klare Trennung zwischen KI-Idee, redaktioneller Entscheidung und gemessener Wirkung. Ein echter, belegter Wortwechsel ist ein redaktionelles Auswahlsignal, kein Nachweis künftiger Reichweite. Ein kurzer Auftakt muss ohne Vorwissen verständlich bleiben; Titel und erster Satz dürfen nur versprechen, was der Clip einlöst. |
+| Geplant | Sicherer Betrieb und Live-Abnahme | Separat aktivierbar, serverseitig geschützter Schlüssel, feste Provider- und Modellwahl, Anfrage- und Kostenlimit, klarer Fehlerzustand. Keine privaten Kommentare, Analysedaten oder Zugangsdaten übertragen. Lokal Erfolgsfall, Fehler, fehlende Freigabe und ungültige Verweise testen; dann ein realer Abruf für eine freigegebene öffentliche Quelle. Ohne KI bleibt der gesamte Arbeitsablauf nutzbar. |
+
+Die KI veröffentlicht und ändert nichts selbst. Für Wachstum zählt, ob ein überprüfter Schnittversuch je Plattform mehr direkt zurechenbare Follower oder Abos pro 1.000 Aufrufe bringt. Bis vergleichbare Daten vorliegen, bleiben KI-Vorschläge und Schnittideen ausdrücklich Hypothesen.
+
 ## P2: Resultate messen und daraus lernen
 
 | Status | Arbeitspaket | Abnahme |
@@ -54,4 +64,4 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 2. Die beiden realen Plattform-Durchläufe, Zugriffs-/Wiederherstellungstests, Desktop- und Mobilabnahme und mindestens ein vollständiger wöchentlicher Lernzyklus sind nachvollziehbar belegt. Tests mit künstlichen Daten bleiben von realen Ergebnissen getrennt.
 3. Kein offener Fehler gefährdet Rechte, Datenintegrität, Wiederherstellung oder die Aussage eines Clips. Verbleibende Plattformgrenzen sind ausdrücklich dokumentiert, nicht als erledigt versteckt. Betriebs-, Sicherungs- und Abnahmebericht liegen vor.
 
-**Arbeitsreihenfolge:** zuerst YouTube-Archiv mit Tagespräzision und echte Kennzahlen ergänzen, danach reale Messaufträge abnehmen. Anschließend die produktiven Redaktionsabläufe und erst dann die fortgeschrittene Wochen- und Versuchslogik ausbauen. Kleine geprüfte Änderungen auf `main`, vor jeder Freischaltung Zulässigkeit, Fehlerpfad und Rückweg prüfen. [Betriebsanleitung](deploy/BETRIEB.md) · [Produktionsclient](tools/PRODUKTION.md)
+**Arbeitsreihenfolge:** zuerst YouTube-Archiv mit Tagespräzision und echte Kennzahlen ergänzen, danach reale Messaufträge abnehmen. Parallel die optionale KI-Schnittassistenz getrennt von den Messdaten aufbauen und real abnehmen. Danach pro Plattform je einen nachvollziehbaren Schnittversuch auswerten, bevor die Wochen- und Versuchslogik erweitert wird. Kleine geprüfte Änderungen auf `main`, vor jeder Freischaltung Zulässigkeit, Fehlerpfad und Rückweg prüfen. [Betriebsanleitung](deploy/BETRIEB.md) · [Produktionsclient](tools/PRODUKTION.md)

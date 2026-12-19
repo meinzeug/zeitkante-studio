@@ -562,6 +562,9 @@ def create_production(data: Production):
         decisions=dict(data.decisions)
         segments=[s.model_dump(mode="json") for s in data.source_segments]
         decisions.update(source_segments=segments,context_flags=quote_flags(segments))
+        if decisions.get("opening") is not None:
+            decisions["opening"]={**decisions["opening"],
+                                  "source_segments":[segments[i] for i in decisions["opening"]["segment_indices"]]}
         db.execute("INSERT INTO productions(id,briefing_id,briefing,variant,source_url,decisions) VALUES (%s,%s,%s,%s,%s,%s)",
                    (id,briefing_uuid,Jsonb(stored["content"]),data.variant,canonical(data.source_url),Jsonb(decisions)))
     return {"production_id":id,"briefing_id":briefing_uuid,"variant":data.variant,"decisions":decisions,"status":"draft"}

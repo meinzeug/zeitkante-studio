@@ -129,3 +129,19 @@ Für neue Entwürfe mit drei Einstiegen die geschützte API unter `/api/v1/edito
 3. `PUT /questions/{id}/idea` ordnet die passende `idea_id` zu. Die Wiedervorlage lässt sich über `PUT /ideas/{id}/calendar` ändern. `PUT /series/{id}` bearbeitet Titel, Zusammenfassung, Ziel und optionalen Prüftermin einer vorhandenen Reihe. `GET /calendar` zeigt Ereignisse, Wiedervorlagen und Reihenprüfungen. Für Zeitfilter gilt der Beginn einschließlich, das Ende ausschließlich.
 4. Über `GET /api/v1/briefing` mit `idea_id`, Zielplattform und Format das Briefing speichern. `POST /drafts` benötigt die `briefing_id`, drei `variants` mit `type`, `first_frame`, `first_words`, `segment_index` ab null und `payoff`. Die Typen sind `originalton`, `zuschauerfrage` und `belegte_folge`. Die Wahl in `selected` mit `reason` begründen und die Ausschnittfolge in `segment_order` festhalten. Gleiche Entscheidungen zum selben Briefing ergeben denselben Entwurf.
 5. Das Studio zeigt offene Rechte, geänderten Wortlaut und mögliche Mehrfachnutzung an. Offene Kontextprüfungen und ausdrücklich nicht erteilte Quellenrechte verhindern die Verknüpfung. Ein separat eingereichter Rechtebeleg ist für die interne Zuordnung eines bereits veröffentlichten Beitrags keine Pflicht. Ein offener oder nicht dokumentierter Rechtevermerk bleibt sichtbar und ist keine Veröffentlichungsfreigabe. Bei einem korrigierten Sachverhalt ein neues Briefing und einen neuen Entwurf verwenden. Die Exportprüfung bleibt an die SHA-256-Kennung der konkreten Datei gebunden. Ein interner Entwurf ist kein Upload-Nachweis.
+
+
+## Kurzer Auftakt, der ohne Vorwissen verständlich ist
+
+Stelle zuerst Thema und Sprecher vor. Wenn der Ausschnitt sonst unklar bleibt,
+verwende eine kurze, als Vorschau markierte Zusammenfassung mit vollständigen
+Originalaussagen. Entferne Vorlauf, nicht die Begründung oder Gegenposition.
+Prüfe am Export Originalton, Sprecherwechsel und vollständige Satzenden.
+Die Länge richtet sich nach dem Material, nicht nach einem starren Richtwert.
+
+Für neue Arbeitskopien speichert save-draft in --decisions optional
+opening. Die Varianten-API akzeptiert denselben Block direkt als opening.
+segment_indices verweist nullbasiert auf die Originalstellen der
+Arbeitskopie bzw. des gespeicherten Quellbriefings, chronologisch und ohne
+Überlappung. Das Studio bewahrt die Stellen beim Entwurf auf. Ein Entwurf
+ist weder eine Veröffentlichung noch ein Beleg für bessere Zuschauerbindung.

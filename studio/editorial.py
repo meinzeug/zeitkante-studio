@@ -12,7 +12,7 @@ from pydantic import Field, StrictBool
 
 from .db import connection
 from .source_access import source_access
-from .schema import Aware, BERLIN, Key, Model, ShortText
+from .schema import Aware, BERLIN, Key, Model, OpeningPlan, ShortText
 from .store import quote_flags
 
 
@@ -62,6 +62,7 @@ class Draft(Model):
     selected: Hook
     reason: ShortText
     segment_order: Annotated[list[Index], Field(min_length=1, max_length=60)]
+    opening: OpeningPlan | None = None
 
 
 def question_key(text):
@@ -257,6 +258,16 @@ def cut_decisions(db, brief, data):
             or variants["zuschauerfrage"].first_words != brief["audience_question"]):
         raise HTTPException(422, "Originalton und Frage müssen mit Sprecher und Wortlaut des Briefings übereinstimmen.")
     cuts = [all_segments[n] for n in data.segment_order]
+    opening = None
+    if data.opening is not None:
+        try:
+            data.opening.follows(all_segments)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        opening = {
+            **data.opening.model_dump(mode="json"),
+            "source_segments": [all_segments[i] for i in data.opening.segment_indices],
+        }
     flags = quote_flags(cuts)
     for n, segment in enumerate(cuts):
         if not all(segment.get(k) for k in ("speaker","original_quote","previous_sentence","next_sentence")):
@@ -275,12 +286,17 @@ def cut_decisions(db, brief, data):
                         "source_end_seconds":seg["end_seconds"], "speaker":seg.get("speaker")})
     return {"variants":choices, "selected":data.selected, "reason":data.reason, "rights":rights,
             "segment_order":data.segment_order, "source_segments":cuts, "context_flags":flags,
+            **({"opening":opening} if opening is not None else {}),
             "possible_duplicates":duplicates, "duplicate_scan_truncated":truncated}
 
 
 def draft(data: Draft):
     # A retried, identical decision refers to the same immutable internal draft.
-    payload = json.dumps(data.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+    stored_input = data.model_dump(mode="json")
+    if stored_input["opening"] is None:
+        # Keep the original idempotency key for all drafts without an opening record.
+        stored_input.pop("opening")
+    payload = json.dumps(stored_input, sort_keys=True, ensure_ascii=False)
     ident = uuid5(NAMESPACE_URL, "zeitkante:editorial:draft:" + payload)
     with connection() as db:
         row = db.execute("SELECT content FROM briefs WHERE id=%s FOR SHARE", (data.briefing_id,)).fetchone()

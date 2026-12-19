@@ -468,6 +468,17 @@ async function selectedTopic(q) {
   return null;
 }
 const hookNames = {originalton:"Originalton",zuschauerfrage:"Zuschauerfrage",belegte_folge:"Belegte Folge"};
+const openingNames = {context_summary:"Kurze Zusammenfassung im Originalton",direct_original:"Direkter Originalton",question:"Konkrete Einstiegsfrage"};
+function openingStandard() {
+  return card(kicker("Schnittstandard"),h("Der Einstieg muss ohne Vorwissen verständlich sein",3),
+    p("Thema im ersten Bild benennen. Wenn der Ausschnitt sonst unklar bleibt, die wichtigsten Positionen kurz, aber vollständig zeigen. Eine Montage als Vorschau kennzeichnen. Einzelne Zurufe bleiben im Hauptteil, wenn sie erst dort verständlich sind."),
+    hint("Wortlaut, Sprecher und Originalzeit sichern. Satzenden, Gegenpositionen und Sinn nach dem Schnitt prüfen. Keine starre Sekundenvorgabe und kein vermeintlicher Reichweitengewinn ohne Daten."));
+}
+function openingRecord(o) {
+  return o ? card(kicker("Dokumentierter Auftakt"),h(openingNames[o.kind] || "Auftakt",3),
+    p(o.summary),hint("Länge: "+number(o.duration_seconds)+" s"),p(o.cut_rationale),
+    segmentList(o.source_segments)) : card(kicker("Dokumentierter Auftakt"),p("Für diesen Entwurf ist kein Auftakt strukturiert erfasst."));
+}
 function questionCard(item,q) {
   const count = item.archive_ids.length;
   const topic = route("thema",{...context(q),platform:item.platforms[0],idea:item.idea_id});
@@ -540,6 +551,7 @@ async function production(q) {
     i ? h(i.title) : null,group(card(kicker(i?.reference ? "Prüffrage" : "Zuschauerfrage"),h(question),external("Primärquelle",i?.source_url || saved?.source_url)),
       card(kicker("Schnittentscheidung"),p(b.recommended_edit),match ? action("Schnittentwurf öffnen",route("entwurf",{id:match.id})) :
         action("Schnittentwurf öffnen",route("entwurf",{...ctx,idea:q.idea,from:q.from,format:q.format,topic:q.topic,brief:b.briefing_id})))),
+    openingStandard(),saved ? openingRecord(saved.decisions.opening) : null,
     section("Drei Einstiege"),group(hooks.map(x=>card(h(hookNames[x.type] || x.type,3),p(x.first_frame),
       hint(x.first_words || "Wortlaut aus der Quelle belegen."),p(x.payoff)))),
     details("Belege, Grenzen und Vorgaben",p(b.hypothesis),p(b.uncertainty),
@@ -563,13 +575,41 @@ async function draft(q) {
     };
     const frame = node("div","variant"); renderVariant();
     select.addEventListener("change",renderVariant);
+    const mode = choice("opening-kind","Art des Auftakts",openingNames,"context_summary");
+    const summary=node("input"); summary.maxLength=250;
+    const length=node("input"); length.type="number"; length.min=".1"; length.max="60"; length.step=".1";
+    const reason=node("input"); reason.maxLength=250;
+    const controls=segments.map((s,index)=>{
+      const input=node("input");input.type="checkbox";
+      input.disabled=!(s.speaker && s.original_quote);
+      return {input,index,label:node("label","",input," "+(s.speaker || "Sprecher offen")
+        +" · "+number(s.start_seconds)+" s · "+(s.original_quote || "Originalwortlaut fehlt"))};
+    });
+    const error=hint("");error.setAttribute("role","status");
+    const prep=card(kicker("Optionale Arbeitsnotiz"),h("Auftakt und Schnitt dokumentieren",3),
+      mode,node("label","", "Kurze Zusammenfassung",summary),node("label","","Auftaktlänge in Sekunden",length),
+      node("label","","Warum ergibt diese Reihenfolge Sinn?",reason),
+      ...controls.map(x=>x.label),hint("Markiere nur belegte Originalstellen in ihrer ursprünglichen Reihenfolge."),error);
     const save = button("Entwurf herunterladen",()=>{
-      const payload = {briefing_id:b.briefing_id,variant:select.querySelector("select").value,source_url:i?.source_url || null,
+      const payload = {briefing_id:b.briefing_id,variant:select.querySelector("select").value,source_url:i?.source_url || b.source_url || null,
         source_segments:segments,decisions:{question:i?.audience_question || b.audience_question,change:b.recommended_edit}};
+      const selected=controls.filter(x=>x.input.checked).map(x=>x.index);
+      if (summary.value.trim() || length.value || reason.value.trim() || selected.length) {
+        if (!summary.value.trim() || !reason.value.trim() || !length.checkValidity() || !Number(length.value)
+            || selected.length<1 || selected.length>6
+            || selected.some((n,k)=>k && segments[selected[k-1]].end_seconds>segments[n].start_seconds)) {
+          error.textContent="Für den Auftakt sind Kurzfassung, Länge bis 60 Sekunden, Begründung und ein bis sechs belegte, nicht überlappende Ausschnitte erforderlich.";
+          return;
+        }
+        payload.decisions.opening={kind:mode.querySelector("select").value,summary:summary.value.trim(),
+          duration_seconds:Number(length.value),cut_rationale:reason.value.trim(),segment_indices:selected};
+      }
+      error.textContent="";
       download("schnittentwurf.json",JSON.stringify(payload,null,2),"application/json");
     },"primary");
     return [heading("Schnittentwurf","Arbeitskopie · "+platforms[b.platform]),card(h(i?.title || i?.audience_question || b.audience_question),
       i?.title ? p(i.audience_question) : null,external("Primärquelle",i?.source_url),select,frame),
+      openingStandard(),prep,
       section("Originalausschnitte"),segmentList(segments),hint("Lesemodus. Der Download enthält eine Arbeitskopie für den Produktionsclient. Es wird nichts im Studio gespeichert oder veröffentlicht."),
       row(save,action("Zurück zum Briefing",route("produktion",{...ctx,from:q.from,idea:q.idea,format:q.format,topic:q.topic})))];
   }
@@ -585,6 +625,7 @@ async function draft(q) {
       kicker(platforms[v.platform]+" · Archivbild"),h(v.title,3),hint("Dieses Bild gehört zum Beitrag, unter dem die Frage gestellt wurde."),
       ...((cut.source_segments || []).map(s=>p((s.speaker || "Sprecher offen")+" · Originalzeit "+number(s.start_seconds)+" – "+number(s.end_seconds)+" s"))),
       action("Zum Ausgangsbeitrag",route("beitrag",{id:v.id,back:current()})))))),
+    openingRecord(cut.opening),
     cut.variants ? section("Gewählter Einstieg · "+hookNames[cut.selected]) : null,
     cut.variants ? p(cut.reason) : null,
     cut.variants ? group(cut.variants.map(x=>card(kicker(hookNames[x.type]+(x.type===cut.selected ? " · Gewählt" : "")),

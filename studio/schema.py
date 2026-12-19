@@ -158,12 +158,43 @@ class Measurement(Model):
 class MeasurementBatch(Model):
     measurements: Annotated[list[Measurement], Field(min_length=1, max_length=2000)]
 
+class OpeningPlan(Model):
+    kind: Literal["context_summary","direct_original","question"]
+    summary: ShortText
+    duration_seconds: Annotated[float, Field(gt=0, le=60, allow_inf_nan=False)]
+    segment_indices: Annotated[list[Annotated[int, Field(strict=True, ge=0, lt=60)]],
+                               Field(min_length=1,max_length=6)]
+    cut_rationale: ShortText
+
+    @model_validator(mode="after")
+    def unique_segments(self):
+        if len(set(self.segment_indices)) != len(self.segment_indices):
+            raise ValueError("Jeder Originalausschnitt darf nur einmal im Auftakt vorkommen.")
+        return self
+
+    def follows(self, source_segments):
+        if not source_segments or max(self.segment_indices) >= len(source_segments):
+            raise ValueError("Die Auftakt-Ausschnitte müssen auf gespeicherte Originalstellen verweisen.")
+        selected = [source_segments[i] for i in self.segment_indices]
+        if not all(s.get("speaker") and s.get("original_quote") for s in selected):
+            raise ValueError("Für jeden Auftakt-Ausschnitt brauchen wir Sprecher und Originalwortlaut.")
+        if any(a["end_seconds"] > b["start_seconds"] for a,b in zip(selected,selected[1:])):
+            raise ValueError("Originalausschnitte im Auftakt müssen chronologisch sein und dürfen sich nicht überschneiden.")
+
 class Production(Model):
     briefing_id: str
     variant: ShortText
     source_url: HttpUrl | None = None
     decisions: dict = Field(default_factory=dict)
     source_segments: Annotated[list[Segment],Field(max_length=60)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def opening_uses_source(self):
+        if self.decisions.get("opening") is not None:
+            opening = OpeningPlan.model_validate(self.decisions["opening"])
+            opening.follows([s.model_dump() for s in self.source_segments])
+            self.decisions["opening"] = opening.model_dump(mode="json")
+        return self
 
 class ExportCheck(Model):
     name: ShortText
