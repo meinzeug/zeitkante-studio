@@ -14,10 +14,10 @@ def row(id,kind="VIDEO",views="0",url_kind="video",date="20261217111000",handle=
 
 class MetricoolTests(unittest.TestCase):
     def test_existing_format_and_unknown_values(self):
-        d=normalize(table(row("7718308868312370454"),row("7718562598169349409",kind="PHOTO")),
+        d=normalize(table(row("7000000000000000001"),row("7000000000000000002",kind="PHOTO")),
                     "Atlantic/St_Helena",STAMP)
         self.assertEqual([x["kind"] for x in d["videos"]],["VIDEO","PHOTO"])
-        self.assertTrue(d["videos"][1]["url"].endswith("/video/7718562598169349409"))
+        self.assertTrue(d["videos"][1]["url"].endswith("/video/7000000000000000002"))
         self.assertIsNone(d["videos"][1]["duration_seconds"])
         self.assertEqual(d["videos"][0]["published_at"],"2026-12-17T11:10:00+00:00")
         self.assertEqual([(x["metric"],x["value"]) for x in d["measurements"]],[("views",0),("likes",0)])
@@ -25,13 +25,13 @@ class MetricoolTests(unittest.TestCase):
         self.assertTrue(all(x["fetched_at"]==STAMP for x in d["measurements"]))
     def test_wrong_account_and_dedup_fail_closed(self):
         with self.assertRaises(ValueError):
-            normalize(table(row("7718308868312370454",handle="unrelated")),"UTC",STAMP)
+            normalize(table(row("7000000000000000001",handle="unrelated")),"UTC",STAMP)
         with self.assertRaises(ValueError):
-            normalize(table(row("7718308868312370454"),row("7718308868312370454")),"UTC",STAMP)
+            normalize(table(row("7000000000000000001"),row("7000000000000000001")),"UTC",STAMP)
     def test_ambiguous_time_and_truncated_table_fail_closed(self):
         with self.assertRaises(ValueError):
-            normalize(table(row("7718308868312370454",date="20261025023000")),"Europe/Berlin",STAMP)
-        t=table(row("7718308868312370454"))
+            normalize(table(row("7000000000000000001",date="20261025023000")),"Europe/Berlin",STAMP)
+        t=table(row("7000000000000000001"))
         t["headers"][0]["rowCount"]=2
         with self.assertRaises(ValueError):
             normalize(t,"UTC",STAMP)
