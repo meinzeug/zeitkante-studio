@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from .db import connection, migrate
 from .evidence import UploadNote, latest_evidence, record_evidence
 from .observed import observed_reports
+from .opening_evidence import assess_candidates, opening_guidance
 from .weekly import weekly_report
 from .trials import trial_router
 from .editorial import editorial_router
@@ -544,6 +545,14 @@ def briefing(platform: Platform,topic: Annotated[str | None,Query(max_length=250
              idea_id: UUID | None=None, archive_id: Annotated[int | None,Query(gt=0)]=None):
     with connection() as db:
         data=build_brief(db,platform,topic,format,duration_seconds,age_hours,idea_id=idea_id,archive_id=archive_id)
+        comparison_topic=data["topic"]
+        if idea_id is not None:
+            idea_content=db.execute("SELECT content FROM ideas WHERE id=%s",(idea_id,)).fetchone()["content"]
+            comparison_topic=idea_content.get("comparison_topic") or comparison_topic
+            if duration_seconds is None:
+                duration_seconds=idea_content.get("target_duration_seconds")
+        data["opening_evidence"]=opening_guidance(db,platform,comparison_topic,format,duration_seconds,
+                                                   age_hours,exclude=archive_id)
         key=json.dumps(data,sort_keys=True,ensure_ascii=False)+"|"+datetime.now(timezone.utc).date().isoformat()
         data["briefing_id"]=str(uuid5(NAMESPACE_URL,key))
         db.execute("INSERT INTO briefs(id,content) VALUES (%s,%s) ON CONFLICT DO NOTHING",(data["briefing_id"],Jsonb(data)))
@@ -772,6 +781,17 @@ def get_ideas():
     with connection() as db:
         rows=db.execute("""SELECT id,content,created_at FROM ideas ORDER BY (content->>'rights'='verified') DESC,created_at DESC LIMIT 100""").fetchall()
     return {"items":[{"id":r["id"],"created_at":r["created_at"],**r["content"]} for r in rows]}
+
+
+@api.get("/candidate-assessments")
+def candidate_assessments(platform: Platform, format: Literal["short","long","video"]="short",
+                          duration_seconds: Annotated[float | None,Query(gt=0,le=172800)]=None,
+                          age_hours: Annotated[float,Query(gt=0,le=10000)]=24,
+                          limit: Annotated[int,Query(ge=1,le=50)]=15,
+                          idea_id: UUID | None=None):
+    """Ordnet Ideen zur redaktionellen Prüfung, ohne Freigabe oder Veröffentlichung."""
+    with connection() as db:
+        return assess_candidates(db,platform,format,duration_seconds,age_hours,limit,idea_id)
 
 
 @api.post("/ideas",dependencies=[Depends(write)])

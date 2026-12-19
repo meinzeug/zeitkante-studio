@@ -252,8 +252,18 @@ class Publication(Model):
             raise ValueError("Beitragslink widerspricht Plattform, Kanal, Format oder Video-ID")
         return self
 
+class ExchangeEvidence(Model):
+    first_segment_index: Annotated[int, Field(strict=True,ge=0,lt=60)]
+    response_segment_index: Annotated[int, Field(strict=True,ge=0,lt=60)]
+    note: Annotated[str, Field(min_length=12,max_length=250)]
+
+
 class Idea(Model):
     title: ShortText
+    comparison_topic: ShortText | None = None
+    target_duration_seconds: Seconds | None = None
+    exchange_kind: Literal["direct_exchange","interjection_and_response","opposing_statements","solo","unknown"] = "unknown"
+    exchange_evidence: ExchangeEvidence | None = None
     audience_question: ShortText
     source_url: HttpUrl | None = None
     event_at: Aware | None = None
