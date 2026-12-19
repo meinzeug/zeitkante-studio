@@ -1,1 +1,55 @@
-# zeitkante-studio
+# Zeitkante Studio
+
+Privates Redaktionsdashboard, Archiv, Messplanung und versionierte API. Die Anwendung registriert bereits erfolgte Veröffentlichungen, **sie veröffentlicht keine Beiträge**.
+
+## Start und Konfiguration
+
+Python 3.12 und PostgreSQL 16 sind die geprüfte Laufumgebung. Die Datenbank soll ausschließlich für diese Anwendung eingerichtet sein. Einen getrennten Benutzer mit Passwort oder Unix-Peer-Zugriff verwenden. Keine Secrets aus einem bestehenden Projekt übernehmen.
+
+| Variable | Bedeutung |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL-Verbindungsparameter (nur Server/Worker) |
+| `STUDIO_MODE` | `test` oder `live`; anfangs an die DB gebunden. Niemals beide Modi mit derselben DB starten. |
+| `STUDIO_ADMIN_USER` | Benutzername für den privaten Dashboard-Zugang per Browser-Login |
+| `STUDIO_ADMIN_PASSWORD` | Eigenständiges Browserpasswort, mindestens 24 Zeichen |
+| `STUDIO_READ_TOKEN` | Eigenständiger, nur lesender Diensttoken, mindestens 24 Zeichen |
+| `STUDIO_WRITE_TOKEN` | Eigenständiger schreibender Diensttoken, mindestens 24 Zeichen |
+
+Zugänge ausschließlich über getrennte, nicht ins Repository aufgenommene Zugangsdaten bereitstellen. Für den Produktivbetrieb den Prozess nur auf einer internen Schnittstelle (beispielsweise Loopback) binden und den Reverse-Proxy ausschließlich per HTTPS veröffentlichen. Die Standarddateien, die Dokumentation und die Gesundheitsprüfung sind nicht anonym abrufbar. Die geschützte Browseransicht ist lesend; Schreibzugriffe laufen über den Dienst-Client. Migrationen werden transaktional und mit PostgreSQL-Lock beim Start eingespielt.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+# Sichere Umgebungsvariablen im eigenen Prozess setzen und PostgreSQL bereitstellen.
+.venv/bin/uvicorn studio.app:app --host 127.0.0.1 --port 8117
+```
+
+Private Desktop- und Smartphone-Ansicht: `/`. Die Ansichten Übersicht, Videoarchiv, Redaktion, Produktion, Experimente und Datenquellen nutzen die API. Dokumentation: `/docs`, maschinenlesbares Schema: `/openapi.json`.
+
+```bash
+curl --fail-with-body --header "Authorization: Bearer ${STUDIO_READ_TOKEN}" \
+  'https://studio.dorfspy.de/api/v1/briefing?platform=youtube&format=short&age_hours=24'
+```
+
+## Produktionsablauf
+
+1. Archiv aus autorisiertem Bericht über `POST /api/v1/videos` oder per CSV-Vorschau und Spaltenzuordnung über `POST /api/v1/videos/import` ergänzen. Unbekannte Videodaten nicht ergänzen, Foto und Video strikt trennen.
+2. Messwerte als `{"measurements":[...]}` an `POST /api/v1/measurements` übergeben. Abrufzeit (`fetched_at`) und belegter Datenstand (`as_of`) sind getrennt. Ist nur der Abruf bekannt, bleibt `as_of` **null**. Eine später sichtbare Gesamtsumme ersetzt keine historische Stunde. Mit einem bestätigten Datenstand leitet der Server das Messalter aus der Plattform-Veröffentlichungszeit ab. Quellenwerte, manuelle Werte, Zähldefinitionen und Intervalle werden getrennt gespeichert. Für einen belegten Kurvenpunkt `metric=retention_curve` und `position_seconds` angeben. Nicht verfügbare Werte bleiben unbekannt; echte Nullen bleiben erhalten.
+3. `GET /api/v1/coverage?platform=tiktok&include_missing=true` für Abdeckung und fehlende IDs je Quelle/Kennzahl. Kanalwerte stehen separat. Die gleiche Lieferung kann wiederholt eingespielt werden, ohne doppelte Beobachtungen anzulegen.
+4. Vor dem Schnitt `GET /api/v1/briefing`; `POST /api/v1/productions` speichert das verwendete Briefing unveränderlich, inklusive Auswahl und Zitat-Kontext. Zitate mit entfernter Verneinung/Bedingung oder ohne belegten Kontext verlangen Prüfung.
+5. Export mit der tatsächlich gerenderten Dateikennung über `POST /api/v1/productions/{id}/checks` protokollieren. `open` ist nicht `passed`. Eine geänderte Datei bekommt eine neue SHA-256-Kennung und braucht eine eigene Prüfung. YouTube-Shorts über 180 Sekunden samt Abspann werden bei der Verknüpfung zurückgewiesen.
+6. Erst **nach** der tatsächlichen Veröffentlichung Plattform-ID und geprüften Dateihash über `POST /api/v1/publications` verknüpfen. Das registriert sechs einmalige Messaufträge (1, 6, 24, 72 Stunden, 7 und 28 Tage), veröffentlicht aber nichts.
+7. Ein autorisierter Worker beansprucht fällige Aufträge über `POST /api/v1/measurement-jobs/claim` (Datenbank-Lease und atomare Auswahl). Nach tatsächlichem Import meldet er `POST /api/v1/measurement-jobs/{id}/finish?lease_id=…`. Ohne passenden belegten Messwert verbleibt der Auftrag mit Wartefrist in der Warteschlange. Schon verpasste Datenstände sind nicht nachträglich rekonstruierbar.
+
+Die Startseite beurteilt bevorzugt direkt zugeordnete Follower/Abos je 1.000 Aufrufe; fehlende Werte führen zu „nicht messbar“, nicht zu Null. Aufrufe und Zuwachs stammen aus kohärenten Plattform-, Quell- und Messzeitpaaren. Ergänzend zeigt sie beschreibende Teilziele. Im Verlauf bleiben echte kurvenbasierte Beobachtungen von fehlenden Daten getrennt. Maßgebliche Quellberichte altern abhängig vom Anbieter; eine im Dashboard fehlende Kennzahl ist kein Nachweis eines Providerfehlers.
+
+## Tests und Grenzen
+
+`requirements-dev.txt` installiert den Testclient. Für die automatisierten Anwendungstests eine **wegwerfbare** PostgreSQL-Datenbank namens `zeitkante_core_test` einsetzen (Tests leeren ihre Tabellen):
+
+```bash
+STUDIO_TEST_DATABASE_URL='host=/tmp/isolated-postgres port=57182 dbname=zeitkante_core_test' \
+  .venv/bin/python -m pytest -q
+```
+
+Lokal/synthetisch und echt/live werden getrennt geprüft. Anbindung und Datenqualität einzelner Plattformen, direkte Studio-Vergleiche, Provider-Berechtigungen sowie laufende automatische Erfassung sind je Quelle separat abzunehmen; ein manueller Import behauptet keinen dauerhaft eingerichteten Zugang. Eine nachträgliche DSGVO- bzw. plattformspezifische Aufbewahrungsregel darf nicht angenommen werden, ohne die konkrete Quelle und gewährten Rechte geprüft zu haben.

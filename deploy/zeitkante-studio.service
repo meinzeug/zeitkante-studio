@@ -1,0 +1,37 @@
+[Unit]
+Description=Zeitkante Studio private analytics
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=zeitkante_studio
+Group=zeitkante_studio
+WorkingDirectory=/opt/zeitkante-studio/current
+EnvironmentFile=/etc/zeitkante-studio/studio.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/zeitkante-studio/current/.venv/bin/python -m uvicorn studio.app:app --host 127.0.0.1 --port 3277 --no-proxy-headers --no-access-log
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=768M
+TasksMax=64
+CPUQuota=150%
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target

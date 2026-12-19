@@ -1,0 +1,644 @@
+from base64 import b64decode
+from binascii import Error as Base64Error
+from collections import defaultdict
+from contextlib import asynccontextmanager
+import csv
+from datetime import datetime, timedelta, timezone
+from hmac import compare_digest
+from io import StringIO
+import os
+from pathlib import Path
+from statistics import median
+from typing import Annotated
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+import json
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials, HTTPBearer, HTTPAuthorizationCredentials
+from starlette.datastructures import Headers, MutableHeaders
+from psycopg.types.json import Jsonb
+from pydantic import ValidationError
+
+from .db import connection, migrate
+from .schema import (
+    CSVImport, Experiment, ExportResult, Idea, MeasurementBatch, Platform, Production,
+    Publication, SourceEvent, Video, VideoBatch,
+)
+from .store import (
+    AGES, MAIN_METRICS, SOURCE_PLATFORM, build_brief, candidate_rows, canonical, comparable_factor,
+    comparison, insert_observation, measurement_args, quote_flags, series_values, upsert_video,
+    video_identity,
+)
+
+WEB=Path(__file__).with_name("web")
+VERSION="0.1.0"
+MAX_BODY=3_000_000
+basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
+bearer=HTTPBearer(auto_error=False)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    tokens=[os.environ[k] for k in ("STUDIO_READ_TOKEN","STUDIO_WRITE_TOKEN","STUDIO_ADMIN_PASSWORD")]
+    if len(set(tokens))!=len(tokens) or min(map(len,tokens))<24 or not os.environ["STUDIO_ADMIN_USER"]:
+        raise RuntimeError("Getrennte, mindestens 24 Zeichen lange Zugangsdaten erforderlich.")
+    migrate()
+    yield
+
+
+app=FastAPI(title="Zeitkante Studio",version=VERSION,docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+
+
+def equal(a,b):
+    return compare_digest(a.encode(),b.encode())
+
+
+def match_credentials(scheme,secret):
+    if scheme.casefold()=="bearer":
+        if equal(secret,os.environ["STUDIO_WRITE_TOKEN"]):
+            return "writer"
+        if equal(secret,os.environ["STUDIO_READ_TOKEN"]):
+            return "reader"
+    if scheme.casefold()=="basic":
+        try:
+            username,password=b64decode(secret.encode("ascii"),validate=True).decode("ascii").split(":",1)
+        except (UnicodeError,Base64Error,ValueError):
+            return None
+        valid_user=equal(username,os.environ["STUDIO_ADMIN_USER"])
+        valid_pw=equal(password,os.environ["STUDIO_ADMIN_PASSWORD"])
+        if valid_user and valid_pw:
+            return "browser"
+    return None
+
+
+def role(
+    request: Request,
+    token: Annotated[HTTPAuthorizationCredentials | None,Depends(bearer)],
+    user: Annotated[HTTPBasicCredentials | None,Depends(basic)],
+):
+    return request.state.studio_role
+
+
+def write(access: Annotated[str,Depends(role)]):
+    if access!="writer":
+        raise HTTPException(403,"Schreibgeschützter Zugang.")
+
+
+class StudioSecurity:
+    def __init__(self, app):
+        self.app=app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"]!="http":
+            return await self.app(scope,receive,send)
+        headers=Headers(scope=scope)
+        raw=headers.get("authorization","")
+        scheme,_,secret=raw.partition(" ")
+        access=match_credentials(scheme,secret) if 0<len(raw)<=4096 else None
+        method=scope["method"]
+        size=headers.get("content-length")
+
+        async def secured_send(message):
+            if message["type"]=="http.response.start":
+                head=MutableHeaders(scope=message)
+                head["Cache-Control"]="no-store"
+                head["X-Content-Type-Options"]="nosniff"
+                head["X-Frame-Options"]="DENY"
+                head["Referrer-Policy"]="no-referrer"
+                head["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+            await send(message)
+
+        if not access:
+            response=JSONResponse({"detail":"Anmeldung erforderlich."},401,
+                                   headers={"WWW-Authenticate":'Basic realm="Zeitkante Studio"'})
+        elif method in {"POST","PUT","PATCH","DELETE"} and access!="writer":
+            response=JSONResponse({"detail":"Schreibgeschützter Zugang."},403)
+        elif size is not None and (not size.isascii() or not size.isdigit() or len(size)>12 or int(size)>MAX_BODY):
+            response=JSONResponse({"detail":"Datei ist zu groß."},413)
+        else:
+            scope.setdefault("state",{})["studio_role"]=access
+            read=0
+
+            async def capped_receive():
+                nonlocal read
+                message=await receive()
+                if message["type"]=="http.request":
+                    read+=len(message.get("body", b""))
+                    if read>MAX_BODY:
+                        raise HTTPException(413,"Datei ist zu groß.")
+                return message
+
+            return await self.app(scope,capped_receive,secured_send)
+        return await response(scope,receive,secured_send)
+
+
+app.add_middleware(StudioSecurity)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation(request,exc):
+    return JSONResponse({"detail":[{"loc":list(e["loc"]),"msg":e["msg"]} for e in exc.errors()[:30]]},422)
+
+
+@app.get("/",include_in_schema=False)
+def dashboard(access: Annotated[str,Depends(role)]):
+    return FileResponse(WEB/"index.html",media_type="text/html")
+
+
+@app.get("/assets/{name}",include_in_schema=False)
+def asset(name: str,access: Annotated[str,Depends(role)]):
+    if name not in {"studio.css","studio.js"}:
+        raise HTTPException(404)
+    return FileResponse(WEB/name)
+
+
+@app.get("/docs",include_in_schema=False)
+def documentation(access: Annotated[str,Depends(role)]):
+    return HTMLResponse("""<!doctype html><html lang="de"><meta charset="utf-8"><title>Zeitkante API</title><link rel="stylesheet" href="/assets/studio.css"><main><h1>Zeitkante Studio · API v1</h1><p><a href="/openapi.json">OpenAPI-Schema öffnen</a> · <a href="/">Zum Dashboard</a></p><p>Nur HTTPS verwenden. Lese- und Schreibzugänge: Authorization: Bearer &lt;Diensttoken&gt;. Übersicht und Referenzansicht sind per Browser-Anmeldung geschützt.</p><pre>curl -H "Authorization: Bearer $STUDIO_READ_TOKEN" \\
+  'https://studio.dorfspy.de/api/v1/briefing?platform=youtube&amp;format=short&amp;age_hours=24'</pre><p>Messwerte: POST /api/v1/measurements mit dem Objekt measurements. Nullwerte werden nicht gespeichert; as_of bleibt unbekannt, bis die Quelle den Datenstand ausweist.</p></main></html>""")
+
+
+@app.get("/openapi.json",include_in_schema=False)
+def openapi(access: Annotated[str,Depends(role)]):
+    return app.openapi()
+
+
+api=APIRouter(prefix="/api/v1",dependencies=[Depends(role)])
+
+
+def require_video(db,id):
+    row=db.execute("SELECT * FROM videos WHERE id=%s",(id,)).fetchone()
+    if not row:
+        raise HTTPException(404,"Video nicht gefunden.")
+    return row
+
+
+@api.get("/health")
+def health():
+    with connection() as db:
+        modes=db.execute("SELECT mode FROM studio_deployment").fetchone()
+        jobs=db.execute("SELECT state,count(*) AS n FROM measurement_jobs GROUP BY state").fetchall()
+        overdue=db.execute("SELECT count(*) AS n FROM measurement_jobs WHERE state<>'done' AND due_at < now()").fetchone()["n"]
+    return {"status":"ok","version":VERSION,"data_mode":modes["mode"],"database":"ok",
+            "measurement_jobs":{r["state"]:r["n"] for r in jobs},"overdue_jobs":overdue}
+
+
+@api.get("/videos")
+def videos(platform: Platform | None=None, topic: str | None=None, format: str | None=None,
+           q: Annotated[str | None,Query(max_length=150)]=None,
+           since: datetime | None=None, until: datetime | None=None,
+           sort: Annotated[str,Query(pattern="^(newest|oldest|title)$")]="newest",
+           limit: Annotated[int,Query(ge=1,le=100)]=25, offset: Annotated[int,Query(ge=0,le=50000)]=0):
+    where=[]; params=[]
+    for key,val in (("platform",platform),("topic",topic),("format",format)):
+        if val is not None:
+            where.append(key+"=%s");params.append(val)
+    if q:
+        where.append("title ILIKE %s");params.append("%"+q+"%")
+    for condition,value in (("published_at >= %s",since),("published_at <= %s",until)):
+        if value is not None:
+            if value.tzinfo is None:
+                raise HTTPException(422,"Zeitfilter benötigt eine Zeitzone.")
+            where.append(condition);params.append(value)
+    predicate=(" WHERE "+" AND ".join(where)) if where else ""
+    order={"newest":"published_at DESC,id DESC","oldest":"published_at,id","title":"lower(title),id"}[sort]
+    with connection() as db:
+        n=db.execute("SELECT count(*) AS n FROM videos"+predicate,params).fetchone()["n"]
+        items=db.execute("SELECT * FROM videos"+predicate+" ORDER BY "+order+" LIMIT %s OFFSET %s",[*params,limit,offset]).fetchall()
+    return {"items":items,"total":n,"limit":limit,"offset":offset}
+
+
+def insert_videos(db,items):
+    inserted=updated=0; ids=[]
+    for video in items:
+        row=upsert_video(db,video)
+        if not row:
+            raise HTTPException(409,"Plattform-ID existiert bereits mit anderem Medientyp.")
+        inserted+=int(row["inserted"]);updated+=int(not row["inserted"]);ids.append(row["id"])
+    return {"inserted":inserted,"matched":updated,"ids":ids}
+
+
+@api.post("/videos",dependencies=[Depends(write)])
+def import_json(data: VideoBatch):
+    with connection() as db:
+        return insert_videos(db,data.videos)
+
+
+@api.post("/videos/import",dependencies=[Depends(write)])
+def import_csv(data: CSVImport):
+    allowed=set(Video.model_fields)-{"source_segments","attributes"}
+    if (set(data.mapping)|set(data.defaults))-allowed:
+        raise HTTPException(422,"Unbekannte Zielfelder in Spaltenzuordnung.")
+    reader=csv.DictReader(StringIO(data.content.lstrip("\ufeff")))
+    if not reader.fieldnames or len(set(reader.fieldnames))!=len(reader.fieldnames):
+        raise HTTPException(422,"Spaltenkopf fehlt oder enthält Dubletten.")
+    if set(data.mapping.values())-set(reader.fieldnames):
+        raise HTTPException(422,"Zugeordnete CSV-Spalte fehlt.")
+    valid=[]; errors=[]; seen=set(); duplicate_rows=[]
+    for i,raw in enumerate(reader,2):
+        if i>501:
+            raise HTTPException(413,"Maximal 500 Datenzeilen.")
+        if None in raw or any(x is None for x in raw.values()):
+            errors.append({"line":i,"message":"Falsche Spaltenzahl."});continue
+        row=dict(data.defaults)
+        for k in allowed:
+            v=raw.get(data.mapping.get(k,k))
+            if v is not None and v.strip():
+                row[k]=v
+        try:
+            item=Video.model_validate(row)
+        except ValidationError as exc:
+            errors.append({"line":i,"errors":[{"field":e["loc"],"message":e["msg"]} for e in exc.errors()[:8]]})
+            continue
+        key=(item.platform,item.channel_id,item.video_id)
+        if key in seen:
+            duplicate_rows.append(i);continue
+        seen.add(key);valid.append(item)
+    with connection() as db:
+        archive_duplicates=sum(bool(video_identity(db,x.platform,x.channel_id,x.video_id)) for x in valid)
+        result={"valid_rows":len(valid),"errors":errors,"duplicate_rows":duplicate_rows,
+                "archive_matches":archive_duplicates,"preview":data.preview}
+        if not data.preview:
+            if errors or not valid:
+                raise HTTPException(422,{"message":"Import abgewiesen; erst die Fehler beheben.","report":result})
+            result.update(insert_videos(db,valid))
+        return result
+
+
+@api.get("/videos/{id}")
+def video_detail(id: int):
+    with connection() as db:
+        video=require_video(db,id)
+        history=db.execute("""SELECT metric,value,definition,unit,scope,kind,source,as_of,fetched_at,period_start,
+                                    period_end,age_hours,method,original_label,position_seconds
+                             FROM observations WHERE video_pk=%s
+                             ORDER BY coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 2000""",(id,)).fetchall()
+    conflicting=defaultdict(set)
+    timelines=defaultdict(list)
+    for r in history:
+        if r["as_of"] is not None:
+            conflicting[(r["metric"],r["definition"],r["unit"],r["kind"],r["as_of"],r["period_start"],r["period_end"],r["position_seconds"])].add(r["value"])
+        if r["kind"]=="cumulative" and r["position_seconds"] is None:
+            timelines[(r["source"],r["metric"],r["definition"],r["unit"],r["period_start"],r["period_end"],r["as_of"] is None)].append(r)
+    rollups=[]
+    for k,rows in timelines.items():
+        current,*previous=rows
+        earlier=next((r for r in previous if r["as_of"]!=current["as_of"]),None) if not k[-1] else None
+        correction=next((r for r in previous if r["as_of"]==current["as_of"]),None) if not k[-1] else None
+        rollups.append({"source":k[0],"metric":k[1],"definition":k[2],"unit":k[3],"value":current["value"],
+                        "delta":current["value"]-earlier["value"] if earlier else None,
+                        "correction_delta":current["value"]-correction["value"] if correction else None})
+    return {"video":video,"measurements":history,"latest_cumulative":rollups,
+            "data_quality":{"conflicting":[{"metric":k[0],"as_of":k[4],"values":sorted(s)} for k,s in conflicting.items() if len(s)>1],
+                            "unknown_as_of":sum(r["as_of"] is None for r in history),
+                            "history_limit":2000}}
+
+
+@api.post("/measurements",dependencies=[Depends(write)])
+def measurements(data: MeasurementBatch):
+    n=duplicates=unknown=0
+    ingests={}
+    with connection() as db:
+        for item in data.measurements:
+            args=measurement_args(db,item)
+            k=(item.platform,item.channel_id,item.source)
+            ingests[k]=max(ingests.get(k,item.fetched_at),item.fetched_at)
+            if args["value"] is None:
+                unknown+=1;continue
+            if insert_observation(db,args):
+                n+=1
+            else:
+                duplicates+=1
+        for k,last in ingests.items():
+            db.execute("""INSERT INTO source_ingests(platform,channel_id,source,last_fetched_at) VALUES (%s,%s,%s,%s)
+                  ON CONFLICT(platform,channel_id,source) DO UPDATE SET
+                  last_fetched_at=greatest(excluded.last_fetched_at,source_ingests.last_fetched_at),
+                  total_batches=source_ingests.total_batches+(excluded.last_fetched_at>source_ingests.last_fetched_at)::int""",(*k,last))
+    return {"inserted":n,"duplicates":duplicates,"unknown":unknown}
+
+
+@api.get("/coverage")
+def coverage(platform: Platform | None=None, source: str | None=None,
+             since: datetime | None=None, until: datetime | None=None,
+             include_missing: bool=False):
+    for timestamp in (since,until):
+        if timestamp and timestamp.tzinfo is None:
+            raise HTTPException(422,"Zeitfilter benötigt eine Zeitzone.")
+    platforms=[platform] if platform else ["tiktok","youtube"]
+    if source and source not in SOURCE_PLATFORM:
+        raise HTTPException(422,"Unbekannte Quelle.")
+    result={}
+    with connection() as db:
+        for p in platforms:
+            where="platform=%s"; args=[p]
+            if since:
+                where+=" AND published_at >= %s";args.append(since)
+            if until:
+                where+=" AND published_at <= %s";args.append(until)
+            vids=db.execute("SELECT id,video_id,channel_id,kind FROM videos WHERE "+where,args).fetchall()
+            valid=[v for v in vids if v["kind"]=="VIDEO"]
+            ids={v["id"] for v in valid}
+            rows=db.execute("""SELECT source,metric,video_pk,max(fetched_at) AS fetched_at,max(as_of) AS as_of
+                FROM observations WHERE video_pk=ANY(%s) GROUP BY source,metric,video_pk""",(list(ids),)).fetchall() if ids else []
+            fetched={r["source"]:r["latest"] for r in db.execute("SELECT source,max(last_fetched_at) AS latest FROM source_ingests WHERE platform=%s GROUP BY source",(p,)).fetchall()}
+            source_states={}
+            for s,p_hint in SOURCE_PLATFORM.items():
+                if (source and s!=source) or (p_hint and p_hint!=p):
+                    continue
+                relevant=[r for r in rows if r["source"]==s]
+                by_metric=defaultdict(set)
+                for r in relevant: by_metric[r["metric"]].add(r["video_pk"])
+                data={}
+                for metric in sorted(set(MAIN_METRICS)|set(by_metric)):
+                    have=by_metric[metric]
+                    data[metric]={"available":len(have),"eligible":len(ids),
+                        "reason":None if have==ids and ids else "Kein passender Wert aus dieser Quelle." if ids else "Keine Videos im Auswahlbereich."}
+                    if include_missing:
+                        data[metric]["missing_video_ids"]=[{"channel_id":v["channel_id"],"video_id":v["video_id"]}
+                            for v in valid if v["id"] not in have][:200]
+                source_states[s]={"metrics":data,
+                    "last_fetched_at":fetched.get(s),
+                    "last_known_as_of":max((r["as_of"] for r in relevant if r["as_of"]),default=None),
+                    "status":"importiert" if relevant else "nur_abruf_nachgewiesen" if s in fetched else "kein_import_nachgewiesen"}
+            channel=db.execute("""SELECT DISTINCT ON (channel_id,source,metric,definition,unit,kind,period_start,period_end)
+                channel_id,source,metric,definition,unit,kind,value,as_of,fetched_at,period_start,period_end
+                FROM observations WHERE platform=%s AND scope='channel'
+                ORDER BY channel_id,source,metric,definition,unit,kind,period_start,period_end,
+                         coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 200""",(p,)).fetchall()
+            result[p]={"video_count":len(ids),"photo_count":len(vids)-len(ids),"sources":source_states,
+                       "channel_observations":channel}
+    return result
+
+
+@api.get("/briefing")
+def briefing(platform: Platform,topic: Annotated[str | None,Query(max_length=250)]=None,
+             format: Annotated[str | None,Query(pattern="^(short|long|video)$")]=None,
+             duration_seconds: Annotated[float | None,Query(gt=0,le=172800)]=None,
+             age_hours: Annotated[float,Query(gt=0,le=10000)]=24):
+    with connection() as db:
+        data=build_brief(db,platform,topic,format,duration_seconds,age_hours)
+        key=json.dumps(data,sort_keys=True,ensure_ascii=False)+"|"+datetime.now(timezone.utc).date().isoformat()
+        data["briefing_id"]=str(uuid5(NAMESPACE_URL,key))
+        db.execute("INSERT INTO briefs(id,content) VALUES (%s,%s) ON CONFLICT DO NOTHING",(data["briefing_id"],Jsonb(data)))
+    return data
+
+
+@api.post("/productions",dependencies=[Depends(write)])
+def create_production(data: Production):
+    with connection() as db:
+        try: briefing_uuid=UUID(data.briefing_id)
+        except ValueError: raise HTTPException(422,"Ungültige Briefing-ID.") from None
+        stored=db.execute("SELECT content FROM briefs WHERE id=%s",(briefing_uuid,)).fetchone()
+        if not stored:
+            raise HTTPException(404,"Briefing nicht gefunden.")
+        id=uuid4()
+        decisions=dict(data.decisions)
+        segments=[s.model_dump(mode="json") for s in data.source_segments]
+        decisions.update(source_segments=segments,context_flags=quote_flags(segments))
+        db.execute("INSERT INTO productions(id,briefing_id,briefing,variant,source_url,decisions) VALUES (%s,%s,%s,%s,%s,%s)",
+                   (id,briefing_uuid,Jsonb(stored["content"]),data.variant,canonical(data.source_url),Jsonb(decisions)))
+    return {"production_id":id,"briefing_id":briefing_uuid,"variant":data.variant,"decisions":decisions,"status":"draft"}
+
+
+@api.get("/productions/{id}")
+def get_production(id: UUID):
+    with connection() as db:
+        row=db.execute("SELECT * FROM productions WHERE id=%s",(id,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Produktion nicht gefunden.")
+        checks=db.execute("SELECT * FROM export_checks WHERE production_id=%s ORDER BY checked_at DESC",(id,)).fetchall()
+    return {"production":row,"checks":checks}
+
+
+@api.post("/productions/{id}/checks",dependencies=[Depends(write)])
+def save_check(id: UUID,data: ExportResult):
+    with connection() as db:
+        if not db.execute("SELECT id FROM productions WHERE id=%s FOR UPDATE",(id,)).fetchone():
+            raise HTTPException(404,"Produktion nicht gefunden.")
+        rows=[c.model_dump(mode="json") for c in data.checks]
+        db.execute("""INSERT INTO export_checks(production_id,file_sha256,status,duration_seconds,checks)
+             VALUES (%s,%s,%s,%s,%s) ON CONFLICT(production_id,file_sha256) DO UPDATE SET
+             status=excluded.status,duration_seconds=excluded.duration_seconds,checks=excluded.checks,checked_at=now()""",
+                   (id,data.file_sha256,data.status,data.duration_seconds,Jsonb(rows)))
+    return {"production_id":id,"file_sha256":data.file_sha256,"status":data.status,"checks":data.checks}
+
+
+@api.post("/publications",dependencies=[Depends(write)])
+def record_publication(data: Publication):
+    if not data.file_sha256:
+        raise HTTPException(422,"Die geprüfte Kennung der tatsächlich gerenderten Datei ist Pflicht.")
+    try: id=UUID(data.production_id)
+    except ValueError: raise HTTPException(422,"Ungültige Produktions-ID.") from None
+    with connection() as db:
+        production=db.execute("SELECT briefing,decisions FROM productions WHERE id=%s FOR UPDATE",(id,)).fetchone()
+        if not production:
+            raise HTTPException(404,"Produktion nicht gefunden.")
+        check=db.execute("SELECT status,duration_seconds FROM export_checks WHERE production_id=%s AND file_sha256=%s",
+                         (id,data.file_sha256)).fetchone()
+        if not check or check["status"]!="passed":
+            raise HTTPException(409,"Genau diese Videodatei braucht eine bestandene Exportprüfung.")
+        if production["briefing"]["platform"]!=data.platform:
+            raise HTTPException(409,"Plattform unterscheidet sich vom verwendeten Briefing.")
+        if data.platform=="youtube" and data.format=="short" and (not check["duration_seconds"] or check["duration_seconds"]>180):
+            raise HTTPException(409,"Ein YouTube-Short darf insgesamt maximal 180 Sekunden dauern.")
+        existing=video_identity(db,data.platform,data.channel_id,data.video_id)
+        if existing and existing["kind"]!="VIDEO":
+            raise HTTPException(409,"Plattform-ID gehört zu einem Foto.")
+        if existing and abs((existing["published_at"]-data.published_at).total_seconds())>1:
+            raise HTTPException(409,"Zeitpunkt stimmt nicht mit dem bestehenden Archiv überein.")
+        if existing:
+            pk=existing["id"]
+        else:
+            if not data.title:
+                raise HTTPException(422,"Titel für eine neue Veröffentlichung erforderlich.")
+            pk=upsert_video(db,Video(platform=data.platform,channel_id=data.channel_id,video_id=data.video_id,url=data.url,
+                    published_at=data.published_at,title=data.title,format=data.format,
+                    duration_seconds=data.duration_seconds or check["duration_seconds"],topic=data.topic))["id"]
+        publication=db.execute("""INSERT INTO publications(video_pk,production_id,file_sha256) VALUES (%s,%s,%s)
+           ON CONFLICT(video_pk) DO NOTHING RETURNING video_pk""",(pk,id,data.file_sha256)).fetchone()
+        if not publication:
+            previous=db.execute("SELECT production_id,file_sha256 FROM publications WHERE video_pk=%s",(pk,)).fetchone()
+            if previous["production_id"]!=id or previous["file_sha256"]!=data.file_sha256:
+                raise HTTPException(409,"Veröffentlichung ist bereits anders zugeordnet.")
+        for hours in AGES:
+            due=data.published_at+timedelta(hours=hours)
+            db.execute("INSERT INTO measurement_jobs(video_pk,age_hours,due_at,available_at) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",(pk,hours,due,due))
+        jobs=db.execute("SELECT id,age_hours,due_at,state FROM measurement_jobs WHERE video_pk=%s ORDER BY age_hours",(pk,)).fetchall()
+    return {"production_id":id,"video_id":data.video_id,"archive_id":pk,"jobs":jobs,"linked_new":bool(publication)}
+
+
+@api.get("/measurement-jobs")
+def get_jobs(limit: Annotated[int,Query(ge=1,le=100)]=40):
+    with connection() as db:
+        rows=db.execute("""SELECT j.id,v.platform,v.channel_id,v.video_id,j.age_hours,j.due_at,j.available_at,j.state,
+                            j.attempts,j.completed_at,j.last_error FROM measurement_jobs j JOIN videos v ON v.id=j.video_pk
+                            ORDER BY j.due_at DESC,j.id DESC LIMIT %s""",(limit,)).fetchall()
+    return {"items":rows}
+
+
+@api.post("/measurement-jobs/claim",dependencies=[Depends(write)])
+def claim_jobs(limit: Annotated[int,Query(ge=1,le=25)]=5):
+    lease=uuid4()
+    with connection() as db:
+        items=db.execute("""
+           WITH ready AS (SELECT id FROM measurement_jobs WHERE available_at<=now() AND
+              (state='pending' OR (state='leased' AND leased_until<=now()))
+              ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT %s)
+            UPDATE measurement_jobs j SET state='leased', attempts=j.attempts+1,
+              lease_id=%s,leased_until=now()+interval '10 minutes'
+              FROM ready, videos v WHERE j.id=ready.id AND v.id=j.video_pk
+              RETURNING j.id,j.age_hours,j.due_at,j.attempts,j.leased_until,v.platform,v.channel_id,v.video_id
+        """,(limit,lease)).fetchall()
+    return {"lease_id":lease,"items":items}
+
+
+@api.post("/measurement-jobs/{id}/finish",dependencies=[Depends(write)])
+def finish_job(id: int, lease_id: UUID, result: SourceEvent):
+    with connection() as db:
+        job=db.execute("SELECT * FROM measurement_jobs WHERE id=%s AND lease_id=%s AND state='leased' AND leased_until>now() FOR UPDATE",(id,lease_id)).fetchone()
+        if not job:
+            raise HTTPException(409,"Kein gültiger Messauftrag.")
+        now=datetime.now(timezone.utc)
+        minutes=min(360,2**min(8,job["attempts"]))
+        tol=max(5/60,min(2,job["age_hours"]*.1))
+        n=db.execute("""SELECT count(*) AS n FROM observations WHERE video_pk=%s
+            AND kind='cumulative' AND age_hours BETWEEN %s AND %s""",
+            (job["video_pk"],job["age_hours"]-tol,job["age_hours"]+tol)).fetchone()["n"]
+        if result.reason:
+            state="pending"
+        elif n:
+            state="done"
+        else:
+            state="pending"
+        why=result.reason if result.reason else None if n else "Kein belegter Messwert passend zum vorgesehenen Messalter."
+        db.execute("""UPDATE measurement_jobs SET state=%s,available_at=%s,
+            leased_until=NULL,lease_id=NULL,last_error=%s,completed_at=%s WHERE id=%s""",
+            (state,now+timedelta(minutes=minutes),why,now if state=="done" else None,id))
+    return {"id":id,"state":state,"matching_observations":n,"reason":why}
+
+
+@api.get("/ideas")
+def get_ideas():
+    with connection() as db:
+        rows=db.execute("""SELECT id,content,created_at FROM ideas ORDER BY (content->>'rights'='verified') DESC,created_at DESC LIMIT 100""").fetchall()
+    return {"items":[{"id":r["id"],"created_at":r["created_at"],**r["content"]} for r in rows]}
+
+
+@api.post("/ideas",dependencies=[Depends(write)])
+def add_idea(data: Idea):
+    info=data.model_dump(mode="json")
+    info["source_url"]=canonical(data.source_url)
+    info["context_flags"]=quote_flags(info["source_segments"])
+    with connection() as db:
+        if data.series_id and not db.execute("SELECT id FROM series WHERE id=%s",(data.series_id,)).fetchone():
+            raise HTTPException(422,"Reihe nicht gefunden.")
+        old=db.execute("""SELECT video_id,url,source_segments FROM videos
+                      WHERE (%s::text IS NOT NULL AND source_id=%s)
+                         OR (%s::text IS NOT NULL AND source_url=%s) LIMIT 100""",
+                       (data.source_id,data.source_id,info["source_url"],info["source_url"])).fetchall()
+        for row in old:
+            row["overlaps"]=[{"start_seconds":max(a["start_seconds"],b["start_seconds"]),
+                              "end_seconds":min(a["end_seconds"],b["end_seconds"])}
+                             for a in row["source_segments"] for b in info["source_segments"]
+                             if max(a["start_seconds"],b["start_seconds"]) < min(a["end_seconds"],b["end_seconds"])]
+            row.pop("source_segments")
+        info["possible_duplicates"]=old
+        id=uuid4()
+        db.execute("INSERT INTO ideas(id,content) VALUES (%s,%s)",(id,Jsonb(info)))
+    return {"id":id,**info}
+
+
+@api.get("/series")
+def get_series():
+    with connection() as db:
+        rows=db.execute("SELECT * FROM series ORDER BY id").fetchall()
+        ideas=db.execute("SELECT id,content FROM ideas WHERE content->>'series_id' IS NOT NULL ORDER BY created_at DESC LIMIT 100").fetchall()
+    return {"items":[{"id":r["id"],**r["content"],"episodes":[{"id":i["id"],"title":i["content"]["title"],
+                   "due_at":i["content"].get("due_at"),"stage":i["content"].get("stage")} for i in ideas if i["content"]["series_id"]==r["id"]]} for r in rows]}
+
+
+@api.get("/experiments")
+def get_experiments(platform: Platform | None=None):
+    with connection() as db:
+        rows=db.execute("""SELECT * FROM experiments WHERE (%s::text IS NULL OR content->>'platform'=%s)
+                         ORDER BY created_at DESC LIMIT 100""",(platform,platform)).fetchall()
+    return {"items":[{"id":str(r["id"]),"created_at":r["created_at"],**r["content"]} for r in rows]}
+
+
+@api.post("/experiments",dependencies=[Depends(write)])
+def add_experiment(data: Experiment):
+    record=data.model_dump(mode="json")
+    id=uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO experiments(id,content) VALUES (%s,%s)",(id,Jsonb(record)))
+    return {"id":id,**record}
+
+
+@api.get("/reports/weekly")
+def weekly():
+    now=datetime.now(timezone.utc)
+    cutoff=now-timedelta(days=7)
+    with connection() as db:
+        out={}
+        for p in ("tiktok","youtube"):
+            results=db.execute("""SELECT id,content FROM experiments WHERE content->>'platform'=%s
+                                   AND created_at >= %s ORDER BY created_at DESC LIMIT 20""",(p,cutoff)).fetchall()
+            count=db.execute("SELECT count(*) AS n FROM videos WHERE platform=%s AND kind='VIDEO' AND published_at BETWEEN %s AND %s",(p,cutoff,now)).fetchone()["n"]
+            complete=next((x["content"]["result"] for x in results if x["content"]["state"]=="completed" and x["content"].get("result")),None)
+            upcoming=next((x["content"]["change"] for x in results if x["content"]["state"]=="planned"),None)
+            out[p]={"published_video_count":count,"keep":complete,
+                    "next_change":upcoming or "Eine Einstiegsänderung bei gleicher Themen- und Formatgruppe vorab festlegen.",
+                    "open_question":None if complete else "Trägt ein Vergleich bei gleichem Messalter eine Entscheidung?",
+                    "caveats":["besondere Ereignisse","bekannte Sprecher","bezahlte Reichweite sofern belegt"],
+                    "experiments":[{"id":str(r["id"]),**r["content"]} for r in results]}
+    return {"period_start":cutoff,"period_end":now,"platforms":out}
+
+
+@api.get("/videos/{id}/diagnosis")
+def diagnosis(id: int,hours: Annotated[float,Query(gt=0,le=10000)]=24):
+    with connection() as db:
+        v=require_video(db,id)
+        if v["kind"]=="PHOTO":
+            return {"video_id":v["video_id"],"status":"kein_video","stages":[]}
+        tol=max(5/60,min(2,hours*.1))
+        this=db.execute("""SELECT * FROM observations WHERE video_pk=%s AND kind='cumulative'
+                           AND age_hours BETWEEN %s AND %s ORDER BY as_of DESC,fetched_at DESC,id DESC""",(id,hours-tol,hours+tol)).fetchall()
+        candidates=comparison(db,platform=v["platform"],format=v["format"],topic=v["topic"],
+                     duration_seconds=v["duration_seconds"],hours=hours,before=v["published_at"],exclude=id)
+        rows=candidate_rows(db,candidates,hours)
+        trajectories=defaultdict(dict)
+        for r in this:
+            if r["metric"]=="retention_curve" and r["position_seconds"] is not None:
+                key=(r["source"],r["definition"],r["unit"],r["as_of"])
+                trajectories[key].setdefault(r["position_seconds"],r["value"])
+        trajectory=None
+        if trajectories:
+            key,points=next(iter(trajectories.items()))
+            trajectory={"source":key[0],"definition":key[1],"unit":key[2],"as_of":key[3],
+                        "points":[{"position_seconds":p,"value":v} for p,v in sorted(points.items())]}
+        metrics=("views","shown_in_feed","stayed_to_watch","average_watch_seconds","completion_rate","subscribers_gained","followers_gained")
+        stages=[]
+        for metric in metrics:
+            matches=[r for r in this if r["metric"]==metric]
+            if not matches:
+                stages.append({"metric":metric,"status":"Daten fehlen","value":None,"n":0,
+                    "next_test":"Passenden Videobericht mit belegtem Datenstand abrufen","reason":"Kein Messwert für dieses Alter."})
+                continue
+            r=matches[0]
+            key=(r["source"],r["definition"],r["unit"])
+            matched=series_values(rows,metric).get(key,{})
+            values=[a["value"] for a in matched.values()]
+            factor=comparable_factor(r["value"],values)
+            stages.append({"metric":metric,"status":"Daten fehlen" if factor is None else "auffällig" if factor>2 or factor<.5 else "im üblichen Bereich",
+                "value":r["value"],"median":median(values) if len(values)>=5 else None,"factor":factor,"n":len(values),
+                "source":r["source"],"unit":r["unit"],"data_as_of":r["as_of"],
+                "alternative":"Thema, Ausspielung und Nachrichtenlage können den Wert ebenfalls verändern.",
+                "next_test":"Passende Vergleichsgruppe bilden" if factor is None else "Vergleichbare Einstiege prüfen",
+                "evidence_ids":[c["video_id"] for c in candidates if c["id"] in matched]})
+    return {"video_id":v["video_id"],"age_hours":hours,"candidate_count":len(candidates),"stages":stages,
+            "time_intervals":trajectory,"time_intervals_reason":None if trajectory else "Keine verifizierte Bindungskurve mit Zeitauflösung."}
+
+
+app.include_router(api)
