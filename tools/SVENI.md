@@ -45,7 +45,7 @@ verwenden. Der Lesezugang ruft das Briefing ab. Der Server bewahrt dessen
 Stand für die spätere Zuordnung auf.
 
 ```bash
-studio_client briefing --platform youtube --format video --age-hours 24 \
+studio_client briefing --platform youtube --format long --age-hours 24 \
   --idea-id "$idee" --output "$arbeit/briefing.json"
 ```
 
@@ -57,7 +57,7 @@ speichern. `save-variants` ist ein Schreibbefehl. Der ältere Befehl
 
 ```bash
 studio_client save-variants --input "$arbeit/varianten.json" --output "$arbeit/entwurf.json"
-studio_client preflight --file "$exportdatei" --platform youtube --format video \
+studio_client preflight --file "$exportdatei" --platform youtube --format long \
   --manifest "$arbeit/abspann.json" --reference "$referenz" --review "$arbeit/sichtpruefung.json" \
   --output "$arbeit/lokal.json"
 ```
@@ -131,8 +131,10 @@ Nur verwenden, wenn unabhängig vom internen Entwurf belegt ist, welche
 Datei tatsächlich an die Plattform ging. `veroeffentlichung.json` enthält
 `production_id`, `file_sha256`, `platform`, `channel_id`, `video_id`, direkte
 `url`, exaktes `published_at` mit Zeitzone, `format`, `duration_seconds` und
-`title`. Den direkten Link ohne Trackingparameter verwenden. Das Format
-eines normalen YouTube-Hochkantvideos ist `video`.
+`title`. Den direkten Link ohne Trackingparameter verwenden. Das Format muss in Archiv, Briefing, Exportprüfung und Beleg übereinstimmen.
+Für ein als Langvideo archiviertes Hochkantvideo gilt `long`. Für ein als
+`video` gespeichertes Video bleibt `video` erhalten. Nur bestätigte Shorts
+als `short` führen. Das Seitenverhältnis allein entscheidet das Format nicht.
 
 Der getrennte lokale Beleg `uploadbeleg.json` muss aus dem tatsächlichen
 Uploadvorgang stammen. Sein dokumentiertes Format umfasst ausschließlich
