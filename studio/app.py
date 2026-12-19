@@ -1,21 +1,23 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, ExitStack
 import csv
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from io import StringIO
 import os
 from pathlib import Path
+import re
+import stat
 from statistics import median
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import json
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials, HTTPBearer, HTTPAuthorizationCredentials
 from starlette.datastructures import Headers, MutableHeaders
 from psycopg.types.json import Jsonb
@@ -33,8 +35,9 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.1.1"
+VERSION="0.2.0"
 MAX_BODY=3_000_000
+MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
 bearer=HTTPBearer(auto_error=False)
 
@@ -167,9 +170,18 @@ def openapi(access: Annotated[str,Depends(role)]):
 
 api=APIRouter(prefix="/api/v1",dependencies=[Depends(role)])
 
+# A lateral aggregate gives one row per video including those with no
+# observations. Only direct platform totals count towards growth coverage.
+ARCHIVE_ROWS=""" FROM videos v LEFT JOIN LATERAL (
+    SELECT count(*) AS measurement_count, max(as_of) AS last_as_of,
+        coalesce(bool_or(unit='count' AND kind<>'estimate' AND
+            metric=CASE v.platform WHEN 'tiktok' THEN 'followers_gained' ELSE 'subscribers_gained' END),false) AS has_growth
+    FROM observations WHERE video_pk=v.id AND scope='video'
+) AS stats ON v.kind='VIDEO'"""
+
 
 def require_video(db,id):
-    row=db.execute("SELECT * FROM videos WHERE id=%s",(id,)).fetchone()
+    row=db.execute("SELECT *"+ARCHIVE_ROWS+" WHERE v.id=%s",(id,)).fetchone()
     if not row:
         raise HTTPException(404,"Video nicht gefunden.")
     return row
@@ -203,27 +215,132 @@ def publication_bounds(since,until):
     return where,params
 
 
+@contextmanager
+def preview_directory():
+    # Open every component beneath / without following symbolic links. All
+    # later lookups are relative to the same pinned, operator-owned directory.
+    default="" if os.environ.get("STUDIO_MODE")=="test" else "/var/lib/zeitkante-studio/previews"
+    root=Path(os.environ.get("STUDIO_PREVIEW_DIR",default))
+    if not root.is_absolute() or ".." in root.parts or len(root.parts)<2:
+        raise FileNotFoundError
+    with ExitStack() as stack:
+        fd=None
+        for component in root.parts:
+            fd=os.open(component,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+            stack.callback(os.close,fd)
+        yield fd
+
+
+def preview_name(video):
+    if video["platform"] not in ("tiktok","youtube") or not re.fullmatch(r"[a-zA-Z0-9_-]{1,150}",video["video_id"]):
+        raise FileNotFoundError
+    return f"{video['platform']}-{video['video_id']}.jpg"
+
+
+def preview_file(info):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=MAX_PREVIEW
+
+
+def add_preview_urls(items):
+    # Check metadata only. Image bytes are loaded lazily by the browser.
+    for item in items:
+        item["preview_url"]=None
+    try:
+        with preview_directory() as directory:
+            for item in items:
+                try:
+                    info=os.stat(preview_name(item),dir_fd=directory,follow_symlinks=False)
+                    if preview_file(info):
+                        item["preview_url"]=f"/api/v1/videos/{item['id']}/preview"
+                except OSError:
+                    continue
+    except OSError:
+        pass  # The private preview directory is optional.
+
+
+def jpeg_structure(data):
+    """Bound the header of pre-encoded local JPEGs. The browser decodes pixels."""
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return False
+    offset=2
+    frame=False
+    while offset+4<len(data) and data[offset]==0xff:
+        marker=data[offset+1]
+        size=int.from_bytes(data[offset+2:offset+4],"big")
+        end=offset+2+size
+        if size<2 or end>=len(data)-2:
+            return False
+        if marker in (0xc0,0xc1,0xc2):  # Baseline, extended or progressive DCT
+            if frame or size<11 or data[offset+4]!=8 or size!=8+3*data[offset+9]:
+                return False
+            height=int.from_bytes(data[offset+5:offset+7],"big")
+            width=int.from_bytes(data[offset+7:offset+9],"big")
+            if not (0<height<=4096 and 0<width<=4096):
+                return False
+            frame=True
+        if marker==0xda:  # Start of scan, with at least one byte of image data
+            return frame and size>=8 and size==6+2*data[offset+4]
+        offset=end
+    return False
+
+
+@api.get("/videos/{id}/preview",response_class=Response,
+         responses={200:{"content":{"image/jpeg":{}}},404:{"description":"Keine gültige lokale Vorschau"}})
+def video_preview(id: int):
+    with connection() as db:
+        row=db.execute("SELECT platform,video_id FROM videos WHERE id=%s",(id,)).fetchone()
+    if not row:
+        raise HTTPException(404,"Beitrag nicht gefunden.")
+    try:
+        with preview_directory() as directory:
+            # Do not reopen by path after checking. O_NONBLOCK also
+            # prevents a FIFO substituted for an image from hanging.
+            def open_local(name,flags):
+                return os.open(name,flags|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+            with open(preview_name(row),"rb",opener=open_local) as image:
+                if not preview_file(os.fstat(image.fileno())):
+                    raise FileNotFoundError
+                data=image.read(MAX_PREVIEW+1)
+    except OSError:
+        raise HTTPException(404,"Keine lokale Vorschau.") from None
+    if len(data)>MAX_PREVIEW or not jpeg_structure(data):
+        raise HTTPException(404,"Ungültige lokale Vorschau.")
+    return Response(data,media_type="image/jpeg")
+
+
 @api.get("/videos")
 def videos(platform: Platform | None=None, topic: str | None=None, format: str | None=None,
+           kind: Literal["VIDEO","PHOTO"] | None=None,
+           coverage: Literal["measured","unmeasured","dated","undated","missing_growth"] | None=None,
+           has_source: bool | None=None,
            q: Annotated[str | None,Query(max_length=150)]=None,
            since: datetime | None=None, until: datetime | None=None,
            sort: Annotated[str,Query(pattern="^(newest|oldest|title)$")]="newest",
            limit: Annotated[int,Query(ge=1,le=100)]=25, offset: Annotated[int,Query(ge=0,le=50000)]=0):
     where=[]; params=[]
-    for key,val in (("platform",platform),("topic",topic),("format",format)):
+    for key,val in (("platform",platform),("topic",topic),("format",format),("kind",kind)):
         if val is not None:
             where.append(key+"=%s");params.append(val)
     if q:
         where.append("title ILIKE %s");params.append("%"+q+"%")
+    if has_source is not None:
+        where.append("source_url IS NOT NULL" if has_source else "source_url IS NULL")
+    if coverage:
+        where.append("v.kind='VIDEO'")
+        where.append({"measured":"measurement_count>0","unmeasured":"measurement_count=0",
+                      "dated":"last_as_of IS NOT NULL","undated":"last_as_of IS NULL",
+                      "missing_growth":"NOT has_growth"}[coverage])
     time_where,time_params=publication_bounds(since,until)
     where.extend(time_where);params.extend(time_params)
     predicate=(" WHERE "+" AND ".join(where)) if where else ""
     order={"newest":"published_on DESC,published_at DESC NULLS LAST,id DESC",
            "oldest":"published_on,published_at ASC NULLS LAST,id", "title":"lower(title),id"}[sort]
     with connection() as db:
-        n=db.execute("SELECT count(*) AS n FROM videos"+predicate,params).fetchone()["n"]
-        items=db.execute("SELECT * FROM videos"+predicate+" ORDER BY "+order+" LIMIT %s OFFSET %s",[*params,limit,offset]).fetchall()
-    return {"items":items,"total":n,"limit":limit,"offset":offset}
+        n=db.execute("SELECT count(*) AS n"+ARCHIVE_ROWS+predicate,params).fetchone()["n"]
+        items=db.execute("SELECT *"+ARCHIVE_ROWS+predicate+" ORDER BY "+order+" LIMIT %s OFFSET %s",[*params,limit,offset]).fetchall()
+        topics=db.execute("SELECT DISTINCT topic FROM videos WHERE topic IS NOT NULL ORDER BY topic").fetchall()
+    add_preview_urls(items)
+    return {"items":items,"total":n,"limit":limit,"offset":offset,"topics":[row["topic"] for row in topics]}
 
 
 def insert_videos(db,items):
@@ -291,6 +408,7 @@ def video_detail(id: int):
                                     period_end,age_hours,method,original_label,position_seconds
                              FROM observations WHERE video_pk=%s
                              ORDER BY coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 2000""",(id,)).fetchall()
+    add_preview_urls([video])
     conflicting=defaultdict(set)
     timelines=defaultdict(list)
     for r in history:
@@ -387,9 +505,10 @@ def coverage(platform: Platform | None=None, source: str | None=None,
 def briefing(platform: Platform,topic: Annotated[str | None,Query(max_length=250)]=None,
              format: Annotated[str | None,Query(pattern="^(short|long|video)$")]=None,
              duration_seconds: Annotated[float | None,Query(gt=0,le=172800)]=None,
-             age_hours: Annotated[float,Query(gt=0,le=10000)]=24):
+             age_hours: Annotated[float,Query(gt=0,le=10000)]=24,
+             idea_id: UUID | None=None, archive_id: Annotated[int | None,Query(gt=0)]=None):
     with connection() as db:
-        data=build_brief(db,platform,topic,format,duration_seconds,age_hours)
+        data=build_brief(db,platform,topic,format,duration_seconds,age_hours,idea_id=idea_id,archive_id=archive_id)
         key=json.dumps(data,sort_keys=True,ensure_ascii=False)+"|"+datetime.now(timezone.utc).date().isoformat()
         data["briefing_id"]=str(uuid5(NAMESPACE_URL,key))
         db.execute("INSERT INTO briefs(id,content) VALUES (%s,%s) ON CONFLICT DO NOTHING",(data["briefing_id"],Jsonb(data)))
@@ -411,6 +530,19 @@ def create_production(data: Production):
         db.execute("INSERT INTO productions(id,briefing_id,briefing,variant,source_url,decisions) VALUES (%s,%s,%s,%s,%s,%s)",
                    (id,briefing_uuid,Jsonb(stored["content"]),data.variant,canonical(data.source_url),Jsonb(decisions)))
     return {"production_id":id,"briefing_id":briefing_uuid,"variant":data.variant,"decisions":decisions,"status":"draft"}
+
+
+@api.get("/productions")
+def list_productions(briefing_id: UUID | None=None,
+                     limit: Annotated[int,Query(ge=1,le=100)]=100,
+                     offset: Annotated[int,Query(ge=0,le=50000)]=0):
+    with connection() as db:
+        rows=db.execute("""SELECT id,briefing_id,source_url,variant,created_at,
+                                  briefing->>'platform' AS platform,briefing->>'topic' AS topic
+                           FROM productions WHERE %s::uuid IS NULL OR briefing_id=%s
+                           ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",
+                        (briefing_id,briefing_id,limit,offset)).fetchall()
+    return {"items":rows}
 
 
 @api.get("/productions/{id}")

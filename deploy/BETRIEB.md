@@ -55,13 +55,72 @@ betriebsbereit. Geschützte externe Kopie und automatische Aufbewahrung
 müssen getrennt eingerichtet und geprüft werden; nur lokale Sicherung
 ist kein Nachweis einer externen Kopie.
 
-Vor Upgrade zusätzlich eine frische geprüfte Sicherung und vorige App-Version
-behalten. Falls die Bereitstellung scheitert, nur den neuen Caddy-Import
-entfernen bzw. die vorigen Dateien wieder einsetzen und validiert reloaden.
-Bei kompatiblem Datenstand das vorige Release über current reaktivieren.
-Bei nicht kompatibler Migration vor einem Schnitt die Sicherung in eine
-separate Datenbank wiederherstellen und prüfen; die laufende Datenbank
-nicht überschreiben. Restore-Nachweis und Rollback-Freigabe getrennt halten.
+### Generalprobe vor dem Releasewechsel
+
+1. Schreibende Clients und Importe während des Wechsels anhalten. Aktuelles
+   Symlink-Ziel und Commit sichern. Die vorherige App einschließlich Venv
+   sowie das neue Release mit eigener Venv müssen getrennt vorliegen.
+2. Mit `systemctl start zeitkante-studio-backup.service` eine frische
+   Sicherung auslösen, Erfolg und Zeit prüfen. Genau diesen Dump mit seiner
+   Prüfsummendatei für Probe und Rückweg aufbewahren. Die folgenden Variablen
+   bezeichnen ausschließlich Pfade. `NEU` und `DUMP` auf das vorbereitete
+   Release und die soeben erzeugte Sicherungsdatei setzen.
+
+   ```bash
+   ALT="$(readlink -e /opt/zeitkante-studio/current)"
+   runuser -u zeitkante_studio -- "$NEU/deploy/rehearse-upgrade.sh" \
+     "$ALT" "$NEU" "$DUMP"
+   ```
+
+3. Die Probe prüft den Dateinamen und die SHA-256-Summe. In einem temporären
+   PostgreSQL-Cluster ohne TCP arbeitet die App als regulärer Datenbankbesitzer
+   ohne Sonderrechte. Der erste Restore wird mit dem alten Release gelesen,
+   mit dem Kandidaten migriert und nach Neustart erneut geprüft. Die Probe
+   vergleicht Datensätze einschließlich IDs, Zeitstempeln und Messwerten,
+   prüft die Berliner Kalendertage aus Migration 003 sowie anonymen Zugriff,
+   Health, Archiv und gegebenenfalls Beitragseinzelansicht. Ein zweiter
+   Restore aus demselben Dump muss wieder mit dem vorigen Release laufen.
+   Beide Anwendungen verwenden nur private Unix-Sockets und flüchtige
+   Testzugänge. Der im Dump gespeicherte Betriebsmodus bleibt unverändert.
+   Bei einem Fehler den Wechsel abbrechen. Die Probe schaltet nichts frei.
+4. Damit der geprüfte Stand bis zur Migration erhalten bleibt, vor dem
+   Wechsel auch neue Briefing-Abrufe ausschließen. Sie können einen
+   Briefing-Datensatz anlegen. Bei zwischenzeitlichen Änderungen erneut
+   sichern und prüfen. Für den Wechsel ausschließlich `zeitkante-studio`
+   stoppen, `current` über einen temporären Symlink und `mv -T` atomar
+   ersetzen und den Dienst starten. Für ein reines App-Upgrade bleibt Caddy
+   unverändert. Zugriffe und Datenbestand vor Freigabe prüfen.
+
+### Gekoppelter Rückweg bei fehlgeschlagener Freischaltung
+
+Die App 0.1.0 kann Veröffentlichungen mit reiner Tagespräzision nicht
+verarbeiten. Nach Migration 003 daher App und Datenbank zusammen zurücksetzen.
+Die erfolgreiche Probe erteilt keine Freigabe zum Verwerfen neuer Daten.
+
+1. Nur `zeitkante-studio` stoppen und die Schreibpause beibehalten. Den
+   fehlgeschlagenen Stand separat sichern. Sind seit dem geprüften Dump
+   neue Daten entstanden, vor dem Umschalten deren Erhalt klären und
+   verifizieren. Den migrierten Datenbestand unangetastet lassen.
+2. Die geprüfte alte Sicherung nochmals mit der Prüfsumme abgleichen.
+   Unter einem freien Namen eine separate Datenbank mit Eigentümer
+   `zeitkante_studio` anlegen und PUBLIC den Zugriff entziehen. Als
+   Dienstbenutzer über den lokalen Socket mit
+   `pg_restore --exit-on-error --no-owner --no-acl --dbname="$ZIEL" "$DUMP"`
+   einspielen. Niemals `--clean` gegen die bisherige Datenbank verwenden.
+   Migrationsstand, Identitäten, Zeiten und Zählwerte mit dem geprüften
+   Restore abgleichen.
+3. Bei gestopptem Dienst als Datenbankadministrator die bisherige
+   Studio-Datenbank unter einem freien Quarantänenamen erhalten und die
+   geprüfte Wiederherstellung auf `zeitkante_studio` umbenennen. Bei
+   offenen Verbindungen abbrechen und deren Herkunft prüfen. Scheitert
+   die zweite Umbenennung, zuerst die erste zurücknehmen und den Dienst
+   gestoppt lassen. Die DSN und die Zuordnung des Backup-Timers bleiben
+   dadurch erhalten. `current` atomar auf das protokollierte alte Release
+   zurücksetzen, dann ausschließlich den Studio-Dienst starten.
+4. Alte Version, Anmeldung, anonymen 401, Lese- und Schreibtrennung, Archiv,
+   Messungen und Sicherung erneut prüfen. Erst danach die Schreibpause
+   aufheben. Zeitpunkt, Release-Paar, Sicherungskennung, Prüfergebnis und
+   Rückwegentscheidung ohne Geheimnisse protokollieren.
 
 ## Status und Geheimnisse
 
@@ -73,3 +132,50 @@ und kontrollierten Neustart nur dieses Dienstes. Caddy zeichnet
 keine HTTP-Zugriffsdaten für diesen Host auf; systemd begrenzt lokale
 Fehlerausgaben. Keine Benutzer- oder Sitzungsdaten von Fremdplattformen
 als Export sichern.
+
+## Private Bildvorschauen
+
+Die Anwendung ruft keine fremden Bilder ab. Das separate Werkzeug
+`tools/prepare_previews.py` verarbeitet außerhalb des Webdienstes eine
+autorisierte Archivliste (`videos` oder `items`) und optional einen privaten
+Metricool-Bericht mit TKPO03, TKPO04 und TKPO22. Berichte, signierte Adressen
+und Medien ausschließlich in geschützten Verzeichnissen außerhalb des
+Repositories halten. Das Werkzeug benötigt lokal FFmpeg und Python 3.12.
+
+```bash
+umask 077
+python3 tools/prepare_previews.py --archive "$ARCHIV" --metricool "$COVERBERICHT" --output "$PRIVAT/previews"
+```
+
+Für abgelaufene TikTok-Video-Cover kann `--refresh-tiktok` die öffentliche
+Originalseite lesen. Erst nach Übereinstimmung von Autor und ID kommt ein
+Abruf von einem der zwei erlaubten TikTok-Bildhosts infrage. Fotos verwenden
+das geprüfte Cover des Berichts. YouTube nutzt die feste Bildadresse der
+Archiv-ID. Keine Cookies, Weiterleitungen oder Anmeldung bei Bildabrufen.
+Ein fehlgeschlagener Abruf liefert Exitcode 1, erfolgreiche Einzelbilder
+liegen weiterhin im Ziel. Vor der Übernahme die Zuordnung und Nutzbarkeit
+prüfen. Keine Bilder aus ähnlich benannten Exporten ergänzen.
+
+JPEGs getrennt vom Release nach `/var/lib/zeitkante-studio/previews`
+übertragen, Dienstbenutzer als Eigentümer, Verzeichnis 0700 und Dateien
+0600. Dateiname `<plattform>-<plattform-id>.jpg`. In Testumgebungen
+`STUDIO_PREVIEW_DIR` auf einen getrennten absoluten Pfad setzen. Der Dienst
+folgt keinen Symlinks. Bei Widerruf das betreffende Bild entfernen und
+erneuten Import ausschließen. Der Datenbankdump enthält keine Bilder.
+
+## Browserabnahme
+
+`tests/browser-dashboard.cjs` benötigt Node, Playwright und Chromium.
+`STUDIO_BROWSER_URL` bezeichnet entweder den isolierten Server auf
+127.0.0.1 oder den privaten HTTPS-Host. `STUDIO_BROWSER_AUTH_FILE` ist der
+Pfad zu einer privaten Datei (0600) mit URL, Benutzer und Passwort auf
+drei Zeilen. Die Anmeldedaten bleiben auf den angegebenen Ursprung
+beschränkt. Optional gibt `PW` den installierten Playwright-Modulpfad an.
+
+Der Test erwartet einen Archivbestand mit TikTok-Video, Foto, lokaler
+Vorschau, verlinkter Themenquelle und offener Followerquote nach 24 Stunden.
+Er prüft die Originalziele einschließlich ID im Browser ohne externe
+Navigation ins Netz. Die tatsächliche Erreichbarkeit separat ohne
+Studio-Zugangsdaten prüfen. Bildfehler und der HTTP-Fehler werden nur im
+Testbrowser simuliert. Synthetische Inhalte gehören in eine eigene
+Testdatenbank. Keine echten Medien oder HTML-Antworten in Testprotokollen.

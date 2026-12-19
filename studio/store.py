@@ -225,19 +225,41 @@ def comparable_factor(views, observations, minimum=5):
     return views/base if base>0 else None
 
 
-def build_brief(db, platform, topic, format, duration, hours):
+def build_brief(db, platform, topic, format, duration, hours, *, idea_id=None, archive_id=None):
+    if sum(x is not None for x in (topic, idea_id, archive_id)) > 1:
+        raise HTTPException(422,"Nur einen Themenbezug übergeben.")
+    identity={}
+    idea={}
+    if idea_id is not None:
+        row=db.execute("SELECT content FROM ideas WHERE id=%s",(idea_id,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Themenkarte nicht gefunden.")
+        idea=row["content"]
+        topic=idea["title"]
+        identity={"idea_id":str(idea_id),"source_url":idea.get("source_url")}
+    elif archive_id is not None:
+        row=db.execute("""SELECT title,topic,source_url,source_segments FROM videos
+                          WHERE id=%s AND source_url IS NOT NULL AND kind='VIDEO'""",(archive_id,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Archivquelle nicht gefunden.")
+        topic=row["topic"]
+        identity={"archive_id":archive_id,"archive_title":row["title"],"source_url":row["source_url"]}
+        idea={"source_segments":row["source_segments"],
+              "audience_question":"Was ist seit dem Beitrag passiert und welchen nächsten Schritt belegt die Quelle?"}
+    elif topic:
+        # Legacy API: a title may describe a comparison group. Only attach
+        # editorial material if the exact title identifies one unique idea.
+        matches=db.execute("SELECT content FROM ideas WHERE lower(content->>'title')=lower(%s) LIMIT 2",(topic,)).fetchall()
+        if len(matches)==1:
+            idea=matches[0]["content"]
     candidates=comparison(db,platform=platform,topic=topic,format=format,duration_seconds=duration,hours=hours)
     rows=candidate_rows(db,candidates,hours)
     follower_metric="followers_gained" if platform=="tiktok" else "subscribers_gained"
     summary={name:pair_rate(rows.values(),metric) for name,metric in (
         ("followers_per_1000_views",follower_metric),("shares_per_1000_views","shares"),
         ("comments_per_1000_views","comments"))}
-    matched_idea=None
-    if topic:
-        matched_idea=db.execute("SELECT id,content FROM ideas WHERE content->>'title' ILIKE %s ORDER BY created_at DESC LIMIT 1",(topic,)).fetchone()
-    idea=matched_idea["content"] if matched_idea else {}
     sources=idea.get("source_segments",[])
-    return {"platform":platform,"topic":topic,"format":format,"duration_seconds":duration,"age_hours":hours,
+    return {**identity,"platform":platform,"topic":topic,"format":format,"duration_seconds":duration,"age_hours":hours,
             "data_status":"vergleichbar" if len(candidates)>=5 else "datenbasis_begrenzt",
             "sample_size":len(candidates),"evidence_video_ids":[v["video_id"] for v in candidates],
             "comparison_videos":[{k:v[k] for k in ("video_id","title","url")} for v in candidates],

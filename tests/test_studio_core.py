@@ -1,3 +1,4 @@
+from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 import os
 
@@ -317,3 +318,146 @@ def test_calendar_csv_and_older_exact_insert_compatibility(client):
                         VALUES ('youtube','UCsynthetic','old-schema-write','https://example.test/legacy',%s,'Test','VIDEO','short')
                         RETURNING published_on,published_at_precision""",(D,)).fetchone()
         assert x["published_on"].isoformat()=="2026-12-10" and x["published_at_precision"]=="exact"
+
+
+def test_archive_coverage_and_source_filters_apply_before_pagination(client):
+    add(client,[video("known"),video("unknown",topic="Anderes"),video("none",topic=None),
+                dict(video("photo","PHOTO"),source_url=None),
+                dict(video("yt"),platform="youtube",channel_id="UCtest",url="https://youtu.be/yt")])
+    observe(client,[metric("known",value=0),metric("known","followers_gained",0),
+                    metric("unknown",hours=None),metric("unknown","subscribers_gained",hours=None),
+                    dict(metric("unknown","followers_gained",hours=None),kind="estimate"),
+                    dict(metric("none","followers_gained"),scope="channel",video_id=None),
+                    dict(metric("yt","subscribers_gained",source="youtube_studio"),platform="youtube",channel_id="UCtest")])
+
+    def page(**params):
+        response=client.get("/api/v1/videos",headers=R,params=params)
+        assert response.status_code==200,response.text
+        return response.json()
+
+    def ids(**params):
+        return {v["video_id"] for v in page(**params)["items"]}
+
+    assert ids(kind="PHOTO")==ids(has_source=False)=={"photo"}
+    assert ids(kind="VIDEO")==ids(has_source=True)=={"known","unknown","none","yt"}
+    assert ids(coverage="measured")=={"known","unknown","yt"}
+    assert ids(coverage="unmeasured")=={"none"}
+    assert ids(coverage="undated")==ids(coverage="missing_growth")=={"unknown","none"}
+    assert ids(coverage="dated")=={"known","yt"}
+    assert ids(kind="PHOTO",coverage="unmeasured")==set()
+    assert ids(platform="tiktok",format="short",coverage="measured",topic="Anderes",q="unknown")=={"unknown"}
+    assert ids(platform="youtube",coverage="missing_growth")==set()
+    result=page(coverage="dated",sort="title",limit=1,offset=1)
+    assert result["total"]==2 and len(result["items"])==1
+    assert set(result["topics"])=={"Testfrage","Anderes"}
+    by_id={v["video_id"]:v for v in page()["items"]}
+    assert by_id["known"]["measurement_count"]==2 and by_id["known"]["has_growth"] is True
+    assert by_id["known"]["last_as_of"] and by_id["unknown"]["last_as_of"] is None
+    assert by_id["none"]["measurement_count"]==0 and by_id["none"]["has_growth"] is False
+    assert by_id["photo"]["measurement_count"] is None and by_id["photo"]["has_growth"] is None
+    detail=client.get(f"/api/v1/videos/{by_id['known']['id']}",headers=R).json()
+    assert detail["video"]==by_id["known"]
+    for bad in [{"kind":"INVALID"},{"coverage":"invalid"}]:
+        assert client.get("/api/v1/videos",headers=R,params=bad).status_code==422
+
+
+# Locally generated, solid white 2x1 grayscale JPEG, independent of any post.
+WHITE_JPEG=b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIs"
+    "IxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAA"
+    "AAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af3//2Q=="
+)
+
+
+def test_authenticated_local_previews_only(client,tmp_path,monkeypatch):
+    folder=tmp_path/"previews"
+    monkeypatch.setenv("STUDIO_PREVIEW_DIR",str(folder))
+    ids=add(client,[video("-valid_1"),video("photo","PHOTO"),video(".."),
+                    dict(video("other"),attributes={"preview_url":"https://example.test/untrusted.jpg"})])["ids"]
+    urls=[f"/api/v1/videos/{i}/preview" for i in ids]
+    assert client.get(urls[0],headers=R).status_code==404
+    folder.mkdir()
+    for key in ["-valid_1","photo",".."]:
+        (folder/f"tiktok-{key}.jpg").write_bytes(WHITE_JPEG)
+    assert client.get(urls[0]).status_code==401
+    assert client.get(urls[0],headers=R).content==WHITE_JPEG
+    result=client.get(urls[1],auth=("studio_test","x"*32))
+    assert result.status_code==200 and result.headers["content-type"]=="image/jpeg"
+    assert result.headers["x-content-type-options"]=="nosniff" and result.headers["cache-control"]=="no-store"
+    assert client.get(urls[2],headers=R).status_code==404
+    assert client.get(urls[3],headers=R,params={"url":"https://example.test/untrusted.jpg"}).status_code==404
+    previews={v["id"]:v["preview_url"] for v in client.get("/api/v1/videos",headers=R).json()["items"]}
+    assert [previews[i] for i in ids]==[urls[0],urls[1],None,None]
+    assert client.get(f"/api/v1/videos/{ids[1]}",headers=R).json()["video"]["preview_url"]==urls[1]
+    assert client.get("/api/v1/videos/0/preview",headers=R).status_code==404
+
+
+def test_invalid_previews_fail_closed(client,tmp_path,monkeypatch):
+    folder=tmp_path/"previews"
+    folder.mkdir()
+    monkeypatch.setenv("STUDIO_PREVIEW_DIR",str(folder))
+    item=add(client,[video("broken")])["ids"][0]
+    url=f"/api/v1/videos/{item}/preview"
+    file=folder/"tiktok-broken.jpg"
+    for content in [b"",b"<html>",b"\xff\xd8bad\xff\xd9",WHITE_JPEG[:-3],
+                    WHITE_JPEG.replace(b"\xff\xc0\x00\x0b\x08\x00\x01",b"\xff\xc0\x00\x0b\x08\x10\x01"),
+                    WHITE_JPEG[:-2]+bytes(2*1024*1024)+WHITE_JPEG[-2:]]:
+        file.write_bytes(content)
+        assert client.get(url,headers=R).status_code==404
+    file.unlink()
+    outside=tmp_path/"outside.jpg"
+    outside.write_bytes(WHITE_JPEG)
+    file.symlink_to(outside)
+    assert client.get(url,headers=R).status_code==404
+    assert client.get("/api/v1/videos",headers=R).json()["items"][0]["preview_url"] is None
+    file.unlink()
+    os.mkfifo(file)
+    assert client.get(url,headers=R).status_code==404
+    file.unlink()
+    file.write_bytes(WHITE_JPEG)
+    alias=tmp_path/"alias"
+    alias.symlink_to(folder,target_is_directory=True)
+    monkeypatch.setenv("STUDIO_PREVIEW_DIR",str(alias))
+    assert client.get(url,headers=R).status_code==404
+
+
+def test_draft_index_links_only_matching_stored_briefings(client):
+    url="/api/v1/productions"
+    assert client.get(url).status_code==401
+    assert client.get(url,headers=R).json()=={"items":[]}
+    assert client.get(url,headers=R,params={"briefing_id":"invalid"}).status_code==422
+    for platform in ["tiktok","youtube"]:
+        bid=client.get("/api/v1/briefing",headers=R,params={"platform":platform,"topic":"Fall"}).json()["briefing_id"]
+        draft={"briefing_id":bid,"variant":"O-Ton","source_url":"https://example.test/fall","decisions":{"note":"intern"}}
+        assert client.post(url,headers=R,json=draft).status_code==403
+        created=client.post(url,headers=W,json=draft).json()
+        rows=client.get(url,headers=R,params={"briefing_id":bid}).json()["items"]
+        assert len(rows)==1 and rows[0]["id"]==created["production_id"] and rows[0]["briefing_id"]==bid
+        assert rows[0]["platform"]==platform and rows[0]["topic"]=="Fall"
+        assert set(rows[0])=={"id","briefing_id","variant","source_url","created_at","platform","topic"}
+    assert len(client.get(url,headers=R).json()["items"])==2
+
+
+def test_briefing_links_exact_idea_or_archive_source(client):
+    def brief(**params):
+        return client.get("/api/v1/briefing",headers=R,params={"platform":"tiktok",**params})
+
+    ideas=[]
+    for i in [1,2]:
+        body={"title":"Test_%","audience_question":f"Frage {i}?","source_url":f"https://example.test/{i}",
+              "next_step":"Prüfen","source_segments":[{"start_seconds":i,"end_seconds":i+1}]}
+        ideas.append(client.post("/api/v1/ideas",headers=W,json=body).json())
+    for i in ideas:
+        b=brief(idea_id=i["id"]).json()
+        assert b["idea_id"]==i["id"] and b["source_url"]==i["source_url"]
+        assert b["source_segments"]==i["source_segments"] and b["audience_question"]==i["audience_question"]
+        assert b["hook_variants"][1]["first_words"]==i["audience_question"]
+    assert brief(topic="Test_%").json()["source_segments"]==[]
+    assert brief(topic="%").json()["source_segments"]==[]
+    assert brief(idea_id=ideas[0]["id"],archive_id=1).status_code==422
+    assert brief(archive_id=999999).status_code==404
+    add(client,[dict(video(),title="A"*400,topic=None)])
+    v=client.get("/api/v1/videos",headers=R).json()["items"][0]
+    b=brief(archive_id=v["id"]).json()
+    assert b["archive_id"]==v["id"] and b["archive_title"]==v["title"]
+    assert b["source_segments"]==v["source_segments"] and b["source_url"]==v["source_url"]

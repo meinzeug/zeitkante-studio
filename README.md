@@ -26,10 +26,16 @@ python3 -m venv .venv
 
 Private Desktop- und Smartphone-Ansicht: `/`. Die Ansichten Übersicht, Videoarchiv, Redaktion, Produktion, Experimente und Datenquellen nutzen die API. Dokumentation: `/docs`, maschinenlesbares Schema: `/openapi.json`.
 
-```bash
-curl --fail-with-body --header "Authorization: Bearer ${STUDIO_READ_TOKEN}" \
-  'https://studio.dorfspy.de/api/v1/briefing?platform=youtube&format=short&age_hours=24'
-```
+Diensttoken nur im vorgesehenen Client aus geschützten Dateien oder dessen Prozessumgebung lesen. Keine Header mit Token als Shell-Argument übergeben.
+
+## Dashboard 0.2.0
+
+Die Übersicht öffnet die wichtigsten Aufgaben direkt. Falls keine freigegebene Themenkarte vorliegt, kann ein belegter Archivbeitrag als Recherchevorschlag erscheinen. Eine redaktionelle Prüffrage ist keine überlieferte Zuschauerfrage. Die Detailseite trennt Originalbeitrag und Primärquelle. Fotos bleiben außerhalb der Videoquoten.
+
+- Archivfilter, Seite, Sortierung, Ansicht und Messalter stehen im URL-Fragment. Bei der Rückkehr zur Trefferliste werden Position und Fokus wiederhergestellt. Auf schmalen Geräten sind zusätzliche Filter aufklappbar.
+- `GET /api/v1/videos` ergänzt `kind`, `has_source` und `coverage`. Die Optionen `measured`, `unmeasured`, `dated`, `undated` und `missing_growth` beziehen sich nur auf Videos. Ein belegter Datenstand bedeutet mindestens einen Wert mit `as_of`. Ein belegter Zählwert von **0** gilt als vorhanden. Eine Rate setzt ein passendes Wertepaar mit positivem Nenner voraus.
+- `GET /api/v1/briefing` akzeptiert alternativ zu `topic` eine konkrete `idea_id` oder `archive_id`. Das schützt bei gleichen Titeln vor einer Verwechslung der Aussagen. `GET /api/v1/productions` listet gespeicherte Entwürfe. Der Browser öffnet vorhandene Entwürfe oder lädt eine Arbeitskopie als JSON herunter. Nur der gesonderte Schreibclient kann sie speichern.
+- `GET /api/v1/videos/{id}/preview` liefert ausschließlich lokal hinterlegte JPEGs nach Anmeldung. Fehlende oder beschädigte Bilder behalten einen gleich großen Platzhalter. Bereitstellung und Rückweg stehen in der [Betriebsanleitung](deploy/BETRIEB.md).
 
 ## Produktionsablauf
 

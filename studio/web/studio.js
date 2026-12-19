@@ -1,85 +1,643 @@
 "use strict";
-const $=id=>document.getElementById(id);
-const view=$("view"),status=$("status"), nav=[...document.querySelectorAll("nav button")];
-const fmt=new Intl.NumberFormat("de-DE",{maximumFractionDigits:2});
-const berlin=new Intl.DateTimeFormat("de-DE",{timeZone:"Europe/Berlin",dateStyle:"medium",timeStyle:"short"});
-const date=x=>x ? berlin.format(new Date(x)) : "unbekannt";
-function publicationDate(v){
- if(v.published_at_precision==="date" && v.published_on){
-  const [year,month,day]=v.published_on.split("-");
-  return day+"."+month+"."+year+" · Uhrzeit unbekannt";
- }
- return date(v.published_at);
+
+const $ = id => document.getElementById(id);
+const view = $("view");
+const fmt = new Intl.NumberFormat("de-DE", {maximumFractionDigits: 2});
+const number = value => value == null ? "unbekannt" : fmt.format(value);
+const berlin = options => new Intl.DateTimeFormat("de-DE", {timeZone:"Europe/Berlin", ...options});
+const stamp = berlin({dateStyle:"medium", timeStyle:"short"});
+const date = value => value ? stamp.format(new Date(value)) : "unbekannt";
+const day = value => value ? value.split("-").reverse().join(".") : "unbekannt";
+const published = v => v.published_at ? date(v.published_at) : day(v.published_on) + " · Uhrzeit unbekannt";
+const platforms = {tiktok:"TikTok", youtube:"YouTube"};
+const formats = {short:"Short", long:"Langvideo", video:"Video", photo:"Foto"};
+const windows = {1:"1 Stunde",6:"6 Stunden",24:"24 Stunden",72:"72 Stunden",168:"7 Tage",672:"28 Tage"};
+const sources = {youtube_studio:"YouTube Studio", tiktok_studio:"TikTok Studio", metricool:"Metricool",
+  youtube_data_api:"YouTube Data API", youtube_analytics:"YouTube Analytics", tiktok_api:"TikTok API", csv:"CSV", manual:"Manuelle Eingabe"};
+const metrics = {views:"Aufrufe", shares:"Geteilt", likes:"Likes", comments:"Kommentare", saves:"Gespeichert",
+  followers_gained:"Gewonnene Follower", subscribers_gained:"Gewonnene Abos", retention_curve:"Bindungskurve",
+  completion_rate:"Abschlussrate", average_watch_seconds:"Ø Wiedergabezeit", watch_seconds:"Wiedergabezeit gesamt",
+  engaged_views:"Engaged Views", shown_in_feed:"Im Shorts-Feed gezeigt", stayed_to_watch:"Weitergeschaut",
+  early_retention:"Bindung am Anfang", reach:"Reichweite", returning_viewers:"Wiederkehrende Zuschauer",
+  impressions:"Impressionen", average_viewed_percentage:"Ø Wiedergabe in Prozent", impressions_click_through_rate:"Klickrate"};
+const units = {seconds:"s", percent:"%", count:"", ratio:"Anteil", percentage:"%"};
+const rights = {pending:"Prüfung offen",verified:"geprüft",not_granted:"nicht erteilt"};
+const stages = {announcement:"Ankündigung",motion:"Antrag",debate:"Debatte",decision:"Entscheidung",effective:"in Kraft",unknown:"unbekannt"};
+const results = {open:"offen",passed:"bestanden",failed:"nicht bestanden"};
+const growth = platform => platform === "youtube" ? "subscribers_gained" : "followers_gained";
+const growthName = platform => platform === "youtube" ? "Abos" : "Follower";
+const label = key => Object.hasOwn(metrics,key) ? metrics[key] : key;
+const valueWithUnit = m => number(m.value) + " " + (Object.hasOwn(units,m.unit) ? units[m.unit] : m.unit);
+function duration(seconds) {
+  if (seconds == null) return "Dauer offen";
+  const n = Math.round(seconds);
+  return [n >= 3600 ? Math.floor(n / 3600) : null, Math.floor(n / 60) % 60, n % 60]
+    .filter(x => x !== null).map((part,i) => i ? String(part).padStart(2,"0") : part).join(":");
 }
-const number=x=>x===null||x===undefined ? "nicht messbar" : fmt.format(x);
-let page="overview", serial=0, offset=0, keyword="", sort="newest", allow=null;
-const el=(tag,value,cls)=>{let n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n};
-const card=(title,...nodes)=>{let n=el("article",null,"card");n.append(el("h3",title),...nodes);return n};
-const grid=(...nodes)=>{let n=el("div",null,"grid");n.append(...nodes);return n};
-const p=(s,c)=>el("p",s,c);
-const link=(text,url)=>{let n=el("a",text);if(url){try{let u=new URL(url,location.href);if(["https:","http:"].includes(u.protocol)){n.href=u.href;if(u.origin!==location.origin){n.rel="noopener noreferrer";n.target="_blank"}}}catch{}}return n};
-function table(headers,rows){let wrap=el("div",null,"tablewrap"),t=el("table"),h=el("thead"),tr=el("tr");for(const a of headers){let th=el("th",a);th.scope="col";tr.append(th)}h.append(tr);t.append(h);let b=el("tbody");for(const row of rows){let r=el("tr");for(const item of row){let cell=el("td");cell.append(item instanceof Node?item:document.createTextNode(item??""));r.append(cell)}b.append(r)}t.append(b);wrap.append(t);return wrap}
-function pairs(o){let q=new URLSearchParams(Object.entries(o).filter(x=>x[1]!==""&&x[1]!==null&&x[1]!==undefined));return q.toString()?"?"+q:""}
-const berlinOffset=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",timeZoneName:"longOffset"});
-function berlinMidnight(day){
- if(!day)return null;
- // Central European changes occur several hours after midnight; midnight UTC has the same offset.
- let part=berlinOffset.formatToParts(new Date(day+"T00:00:00Z")).find(x=>x.type==="timeZoneName");
- const offset=part&&part.value.match(/[+-]\d{2}:\d{2}$/);
- return day+"T00:00:00"+(offset?offset[0]:"+00:00");
+
+function node(tag, cls, ...children) {
+  const item = document.createElement(tag);
+  if (cls) item.className = cls;
+  item.append(...children.flat().filter(x => x != null));
+  return item;
 }
-const f=()=>({platform:$("platform").value,topic:$("topic").value.trim(),format:$("format").value,age_hours:$("age").value,since:berlinMidnight($("since").value)});
-async function api(path,filters={}){const r=await fetch("/api/v1/"+path+pairs(filters),{credentials:"same-origin",cache:"no-store"});if(!r.ok)throw Error("Abruf fehlgeschlagen (HTTP "+r.status+").");return await r.json()}
-function metricLabel(k){return ({views:"Aufrufe",likes:"Likes",shares:"Geteilt",comments:"Kommentare",saves:"Gespeichert",completion_rate:"Abschlussrate",average_watch_seconds:"Ø Wiedergabezeit",watch_seconds:"Wiedergabezeit gesamt",followers_gained:"Gewonnene Follower",subscribers_gained:"Gewonnene Abos",engaged_views:"Aktive Wiedergaben",shown_in_feed:"Im Shorts-Feed gezeigt",stayed_to_watch:"Weitergeschaut",retention_curve:"Bindungskurve"})[k]||k}
-function rateCard(title,m){return card(title,el("p",number(m.value),"metric"),p(m.reason||("Gesamtzuwachs "+number(m.absolute)+" · Median "+number(m.median)+" · "+m.n+" Videos"),"sub"))}
-function brief(q){return api("briefing",{platform:q.platform,topic:q.topic,format:q.format,age_hours:q.age_hours})}
-async function overview(q){
- const [coverage,b,ideas]=await Promise.all([api("coverage",{platform:q.platform,since:q.since}),brief(q),api("ideas")]);const c=coverage[q.platform];
- const top=ideas.items.slice(0,3).map(i=>card(i.title,p(i.audience_question),p("Dafür: "+(i.supporting||"offen"),"sub"),p("Dagegen: "+(i.objection||"offen"),"sub"),p("Nächster Schritt: "+i.next_step)));
- return [el("h2","Was lohnt sich als Nächstes?"),grid(...(top.length?top:[card("Themen",p("Noch keine belegte Themenkarte angelegt."))]),card("Was schneiden?",p(b.recommended_edit)),card("Woran erkenne ich die Wirkung?",p(b.next_test.comparison),p(b.uncertainty,"warning"))),
- el("h2","Messwerte"),p(c.video_count+" Videos und "+c.photo_count+" Fotos im gewählten Veröffentlichungszeitraum; "+c.date_only_video_count+" Videos ohne genaue Uhrzeit. Briefingwerte: "+q.age_hours+" Stunden Messalter, "+b.sample_size+" passende Videos.","sub"),
- grid(rateCard("Abos/Follower je 1.000 Aufrufe",b.metrics.followers_per_1000_views),rateCard("Geteilt je 1.000 Aufrufe",b.metrics.shares_per_1000_views),rateCard("Kommentare je 1.000 Aufrufe",b.metrics.comments_per_1000_views))];
+const p = (text,cls="") => node("p",cls,text);
+const h = (text,level=2) => node("h"+level,"",text);
+const row = (...items) => node("div","row",...items);
+const group = (...items) => node("div","grid",...items);
+const card = (...items) => node("article","panel",...items);
+const section = (title,action) => node("div","section",h(title),action);
+const details = (title,...items) => node("details","",node("summary","",title),...items);
+const hint = text => p(text,"sub");
+const note = text => p(text,"note");
+const kicker = text => node("span","kicker",text);
+const symbols = {
+  refresh:"M20 6v5h-5 M4 18v-5h5 M4.5 9a8 8 0 0 1 14.8-1L20 11 M4 13l.7 3a8 8 0 0 0 14.8-1",
+  arrow:"M4 12h16m-6-6 6 6-6 6", back:"M20 12H4m6-6-6 6 6 6",
+  open:"M14 4h6v6m0-6L10 14 M10 5H5v14h14v-5",
+  video:"M3 5h13v14H3z M16 10l5-3v10l-5-3",
+  photo:"M3 4h18v16H3z M3 17l5-5 4 4 4-5 5 6 M8 8h1v1H8z",
+  cards:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  rows:"M3 5h18M3 12h18M3 19h18",
+  edit:"M8.5 8.5a3.5 3.5 0 1 1-5-5 3.5 3.5 0 0 1 5 5Zm0 7a3.5 3.5 0 1 0-5 5 3.5 3.5 0 0 0 5-5ZM8.5 8.5 20 20M8.5 15.5 20 4",
+  chart:"M4 20v-6m7 6V9m7 11V4", topic:"M4 4h16v13H9l-5 4V4z M8 9h8m-8 4h4",
+  growth:"M3 18l7-7 4 4 7-9 M15 6h6v6",
+  share:"M4 19c0-7 3-10 10-10V4l7 7-7 7v-5c-5 0-7 2-10 6z",
+  calendar:"M3 6h18v15H3z M3 11h18 M8 3v6m8-6v6",
+  search:"M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0",
+};
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns,"svg"), path = document.createElementNS(ns,"path");
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.setAttribute("class","glyph");
+  svg.setAttribute("aria-hidden","true");
+  path.setAttribute("d",symbols[name]);
+  svg.append(path);
+  return svg;
 }
-async function archive(q){
- const samples=await api("videos",{platform:q.platform,topic:q.topic,format:q.format,since:q.since,q:keyword,sort,offset,limit:30});
- const detail=el("div"),search=el("input");search.type="search";search.value=keyword;search.placeholder="Titel suchen";search.setAttribute("aria-label","Titel suchen");search.addEventListener("change",()=>{keyword=search.value;offset=0;void render()});
- const sorting=el("select");sorting.setAttribute("aria-label","Sortierung");for(const [v,t] of [["newest","Neueste"],["oldest","Älteste"],["title","Titel A–Z"]]){let option=el("option",t);option.value=v;option.selected=v===sort;sorting.append(option)}sorting.addEventListener("change",()=>{sort=sorting.value;offset=0;void render()});
- const actions=el("div",null,"actions");actions.append(search,sorting);
- const button=(label,fn)=>{let b=el("button",label);b.type="button";b.addEventListener("click",fn);return b};
- const rows=samples.items.map(v=>[button(v.title,async()=>{try{const [res,d]=await Promise.all([api("videos/"+v.id),api("videos/"+v.id+"/diagnosis",{hours:q.age_hours})]);detail.replaceChildren(card(v.title,p("Plattform-ID: "+v.video_id),link("Video öffnen",v.url),p("Datenstand getrennt vom Abruf; keine Addition kumulierter Werte.","sub"),table(["Quelle","Kennzahl","Wert","Datenstand","Abruf"],res.measurements.slice(0,30).map(m=>[m.source,metricLabel(m.metric),number(m.value)+" "+m.unit,date(m.as_of),date(m.fetched_at)])),p(d.time_intervals_reason||"")));detail.scrollIntoView({block:"start"});}catch(e){status.textContent=e.message}}),v.format,publicationDate(v),v.duration_seconds===null?"–":number(v.duration_seconds)+" s"]);
- if(offset>0)actions.append(button("Zurück",()=>{offset=Math.max(0,offset-30);void render()}));
- if(offset+30<samples.total)actions.append(button("Weitere Videos",()=>{offset+=30;void render()}));
- return [el("h2","Videoarchiv"),p(samples.total+" Einträge","sub"),actions,table(["Titel","Format","Veröffentlicht","Dauer"],rows),detail];
+function button(title, action, cls="") {
+  const b = node("button",cls,title);
+  b.type = "button";
+  b.addEventListener("click",action);
+  return b;
 }
-async function editorial(){
- const [x,y]=await Promise.all([api("ideas"),api("series")]);
- return [el("h2","Redaktion"),p("Themen, Primärquellen und belegte Verfahrensstände.","sub"),grid(...(x.items.length?x.items:[{title:"Noch keine Themenkarte",next_step:"Erster Prüfauftrag steht aus."}]).map(i=>card(i.title,p(i.audience_question||""),p("Rechte: "+(i.rights||"offen")+" · "+(i.stage||"unbekannt"),"sub"),link(i.source_url?"Primärquelle öffnen":"Keine Quelle belegt",i.source_url),p(i.next_step),p(i.due_at?"Wiedervorlage: "+date(i.due_at):"")))),el("h2","Reihen"),grid(...y.items.map(s=>card(s.title,p(s.summary),p(s.metric,"sub"),...s.episodes.map(e=>p(e.title+" · "+date(e.due_at))))))];
+function query(options) {
+  const params = new URLSearchParams(Object.entries(options).filter(([,v]) => v != null && v !== ""));
+  return params.size ? "?" + params : "";
 }
-async function production(q){
- const b=await brief(q), dl=el("button","Briefing als JSON"), t=el("button","Briefing als Text");
- function download(name,content,type){const u=URL.createObjectURL(new Blob([content],{type})),a=el("a");a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
- dl.addEventListener("click",()=>download("zeitkante-briefing.json",JSON.stringify(b,null,2),"application/json"));
- t.addEventListener("click",()=>download("zeitkante-briefing.txt",[b.audience_question,b.hypothesis,b.recommended_edit,...b.constraints,b.uncertainty].join("\n"),"text/plain"));
- const a=el("div",null,"actions");a.append(dl,t);
- return [el("h2","Schnittbriefing"),p("Briefing-ID: "+b.briefing_id,"sub"),grid(card("Zuschauerfrage",p(b.audience_question)),card("Ein Schnittversuch",p(b.recommended_edit),p(b.hypothesis,"warning")),card("Belege und Grenzen",p(b.sample_size+" passende Videos · Datenstand "+date(b.data_as_of)),p(b.uncertainty),...b.comparison_videos.map(x=>link(x.title,x.url)))),el("h2","Drei Einstiege"),grid(...b.hook_variants.map(x=>card(x.type,p(x.first_frame),p(x.first_words||"Wortlaut muss aus der Quelle belegt werden.","sub"),p(x.payoff)))),a];
+const route = (page,options={}) => "#" + page + query(options);
+function link(href, cls, ...items) {
+  const a = node("a",cls,...items);
+  a.href = href;
+  return a;
 }
-async function experiments(q){
- const [x,y]=await Promise.all([api("experiments",{platform:q.platform}),api("reports/weekly")]);const report=y.platforms[q.platform];
- return [el("h2","Experimente"),grid(card("Wochenbericht",p(report.published_video_count+" veröffentlichte Videos"),p(report.keep||"Noch keine belastbare Regel zum Beibehalten."),p(report.next_change),p(report.open_question||"","warning")),...x.items.map(i=>card(i.hypothesis,p(i.change),p(i.comparison,"sub"),p("Prüfen: "+date(i.review_at)),p(i.result||"Ergebnis offen.","warning"))))];
+const action = (title,href) => link(href,"cta",title,icon("arrow"));
+function external(title,url) {
+  try {
+    const parsed = new URL(url);
+    if (["https:","http:"].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+      const a = link(parsed.href,"cta",title,icon("open"));
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      return a;
+    }
+  } catch { /* Missing or invalid source. */ }
+  return hint(title + " · nicht hinterlegt");
 }
-async function data(q){
- const [co,j]=await Promise.all([api("coverage",{platform:q.platform,since:q.since}),api("measurement-jobs")]);
- const r=co[q.platform], cols=Object.entries(r.sources);
- return [el("h2","Datenquellen und Messplanung"),p("Quellwerte und kanalweite Messungen bleiben getrennt. „Unbekannt“ ist keine Null.","sub"),
-           grid(...cols.map(([name,s])=>card(name,p(s.status==="importiert"?"Import bestätigt":"Kein Import nachgewiesen"),p("Letzter Abruf: "+date(s.last_fetched_at),"sub"),p("Belegter Datenstand: "+date(s.last_known_as_of),"sub"),
-            table(["Kennzahl","Abdeckung"],Object.entries(s.metrics).filter(([k,v])=>v.available||["views","completion_rate","average_watch_seconds","followers_gained","subscribers_gained"].includes(k)).map(([k,v])=>[metricLabel(k),v.available+" von "+v.eligible]))))),
-           el("h2","Kanalweite Messungen"),table(["Kennzahl","Wert","Zeitraum Ende","Quelle"],r.channel_observations.map(x=>[metricLabel(x.metric),number(x.value),date(x.period_end),x.source])),
-           el("h2","Messaufträge"),table(["Video","Messalter","Fällig","Status"],j.items.filter(x=>x.platform===q.platform).map(x=>[x.video_id,x.age_hours+" h",date(x.due_at),({pending:"geplant",leased:"in Bearbeitung",done:"erfasst"})[x.state]])),p(""),link("Geschützte API-Dokumentation","/docs")];
+function original(v) {
+  if (v.platform === "tiktok" && v.kind === "PHOTO" && /^@[a-zA-Z0-9._]+$/.test(v.channel_id)
+      && /^\d{12,25}$/.test(v.video_id)) return "https://www.tiktok.com/" + v.channel_id + "/photo/" + v.video_id;
+  return v.url;
 }
-const views={overview,archive,editorial,production,experiments,data};
-async function render(){let request=++serial;status.textContent="Lade Studio…";try{const result=await views[page](f());if(request===serial){view.replaceChildren(...result);status.textContent=""}}catch(e){if(request===serial){status.textContent=e.message;view.replaceChildren(p("Daten konnten nicht geladen werden. Bitte aktualisieren.","warning"))}}}
-for(const button of nav)button.addEventListener("click",()=>{for(const other of nav){other.classList.remove("active");other.removeAttribute("aria-current")}button.classList.add("active");button.setAttribute("aria-current","page");page=button.dataset.page;offset=0;void render()});
-for(const key of ["platform","since","topic","format","age"])$(key).addEventListener("change",()=>{offset=0;void render()});
-$("refresh").addEventListener("click",()=>void render());
-api("health").then(h=>{$("system-state").textContent=h.data_mode==="test"?"Testbetrieb · keine echten Daten":"Privater Betrieb · "+h.version}).catch(()=>{$("system-state").textContent="Zustand unbekannt"});
+function field(name,title,control) {
+  control.name = name;
+  control.id = "field-" + name;
+  return node("label","field",title,control);
+}
+function choice(name,title,options,selected="") {
+  const select = node("select");
+  for (const [key,label] of Object.entries(options)) select.add(new Option(label,key,false,key===String(selected)));
+  return field(name,title,select);
+}
+function input(name,title,type,value="",placeholder="") {
+  const control = node("input");
+  Object.assign(control,{type,value,placeholder});
+  if (type === "search") control.maxLength = 150;
+  return field(name,title,control);
+}
+function table(headers,rows) {
+  if (!rows.length) return hint("Noch keine Einträge.");
+  const list = node("tbody");
+  for (const values of rows) {
+    const tr = node("tr","",values.map((v,i) => {
+      const td = node("td","",v ?? "unbekannt");
+      td.dataset.label = headers[i];
+      return td;
+    }));
+    const target = tr.querySelector("a.entry");
+    if (target) {
+      tr.className = "clickable";
+      tr.addEventListener("click",e => {
+        if (!e.target.closest("a") && !getSelection().toString()) target.click();
+      });
+    }
+    list.append(tr);
+  }
+  return node("div","tablewrap",node("table","",node("thead","",node("tr","",headers.map(title => {
+    const th = node("th","",title); th.scope = "col"; return th;
+  }))),list));
+}
+async function api(path,params={}) {
+  const response = await fetch("/api/v1/" + path + query(params),{credentials:"same-origin",cache:"no-store",
+    redirect:"error",signal:AbortSignal.timeout(15000)});
+  if (!response.ok) throw new Error(({401:"Anmeldung erforderlich.",403:"Der Zugang hat keine Leserechte.",
+    404:"Der Eintrag wurde nicht gefunden.",422:"Bitte die Filter prüfen."})[response.status] || "Datenabruf fehlgeschlagen (HTTP " + response.status + ").");
+  return response.json();
+}
+function context(q) {
+  return {platform:Object.hasOwn(platforms,q.platform) ? q.platform : "tiktok",
+    age_hours:Object.hasOwn(windows,q.age_hours) ? q.age_hours : "24"};
+}
+function scope(page,q,extended=false) {
+  const {platform,age_hours} = context(q);
+  const fields = [choice("platform","Plattform",platforms,platform),choice("age_hours","Messalter",windows,age_hours)];
+  if (extended) fields.push(choice("format","Format",{"":"Alle Videoformate",short:"Short",video:"Video",long:"Langvideo"},q.format));
+  const controls = node("div","scope",fields);
+  controls.addEventListener("change",e => {
+    navigate(route(page,{...q,[e.target.name]:e.target.value}));
+  });
+  return controls;
+}
+function heading(title,sub,controls) {
+  return node("div","heading",node("div","",sub ? kicker(sub) : null,h(title,1)),controls);
+}
+function preview(v,mode="") {
+  const photo = v.kind === "PHOTO";
+  const wrap = node("div","preview " + mode);
+  const fallback = () => {
+    wrap.classList.add("placeholder");
+    wrap.querySelector("img")?.remove();
+    wrap.prepend(node("span","fallback",icon(photo ? "photo" : "video"),photo ? "Keine Fotovorschau" : "Keine Videovorschau"));
+  };
+  if (v.preview_url === "/api/v1/videos/" + v.id + "/preview") {
+    const img = node("img");
+    Object.assign(img,{loading:"lazy",decoding:"async",width:480,height:600,alt:""});
+    img.addEventListener("error",fallback,{once:true});
+    img.src = v.preview_url;
+    wrap.append(img);
+  } else fallback();
+  if (mode !== "large") {
+    wrap.append(node("span","type",icon(photo ? "photo" : "video"),formats[v.format]));
+    if (!photo) wrap.append(node("span","duration",duration(v.duration_seconds)));
+  }
+  return wrap;
+}
+function postRoute(id,back) {
+  const age_hours = context(Object.fromEntries(new URLSearchParams(back.split("?")[1]))).age_hours;
+  return route("beitrag",{id,back,age_hours});
+}
+function tile(v,back) {
+  const a = link(postRoute(v.id,back),"tile",preview(v),
+    node("div","tileinfo",node("div","byline",node("strong","",platforms[v.platform]),day(v.published_on)),h(v.title,3)));
+  a.id = "post-" + v.id;
+  return a;
+}
+const gallery = (items,back) => node("div","gallery",items.map(v => tile(v,back)));
+function metric(title,value,sub,target,symbol) {
+  return link(target,"stat",node("span","statname",icon(symbol),title),node("strong","",value),node("span","sub",sub,icon("arrow")));
+}
+function sourceRoute(q,key,video,provider) {
+  const {platform,age_hours} = context(q);
+  return route("quellen",{platform,age_hours,metric:key,video,source:provider || platform+"_studio",back:video ? current() : null});
+}
+function ideaLink(i,q,page="thema") {
+  return route(page,{...context(q),idea:i.id});
+}
+function proposal(q) {
+  return route("thema",{...context(q),from:q.from});
+}
+function overviewTopic(i,ref,q) {
+  if (i) return {title:i.title,body:i.audience_question,url:ideaLink(i,q),cta:"Themenkarte öffnen"};
+  if (ref) return {title:ref.topic || ref.title,body:"Recherchevorschlag aus dem Archiv. Was ist seitdem passiert?",
+    url:proposal({...q,from:ref.id}),cta:"Themenkarte öffnen"};
+  return {title:"Thema noch offen",body:"Für die erste Themenkarte fehlt eine belegte Quelle.",url:"#redaktion",cta:"Redaktion öffnen"};
+}
+function task(symbol,title,line,body,target,cta) {
+  return link(target,"task "+symbol,node("div","tasklabel",icon(symbol),title),h(line,2),p(body),
+    node("span","cta",cta,icon("arrow")));
+}
+function rateInfo(m) {
+  return m.value == null ? "Datenquelle prüfen" : number(m.absolute)+" bei "+number(m.views)+" Aufrufen · "+m.n+" Videos";
+}
+async function overview(q) {
+  const ctx = context(q), {platform,age_hours} = ctx;
+  const [coverage,b,ideas,refs,latest] = await Promise.all([api("coverage",{platform}),api("briefing",ctx),
+    api("ideas"),api("videos",{has_source:true,kind:"VIDEO",limit:1}),api("videos",{platform,limit:4})]);
+  const c = coverage[platform], m = b.metrics.followers_per_1000_views, shares = b.metrics.shares_per_1000_views;
+  const topic = overviewTopic(ideas.items.find(i => i.rights !== "not_granted"),refs.items[0],ctx);
+  const drill = (rate,key) => rate.value == null ? sourceRoute(ctx,key) : route("experimente",ctx);
+  const archive = route("archiv",ctx);
+  return [heading("Heute in der Redaktion",berlin({dateStyle:"full"}).format(new Date()),scope("uebersicht",ctx)),
+    node("div","tasks",
+      task("topic","Welches Thema lohnt sich?",topic.title,topic.body,topic.url,topic.cta),
+      task("edit","Was ändern wir im Schnitt?","Mit dem O-Ton einsteigen","Im ersten Bild Sprecher und Thema zeigen. Den ersten Satz vollständig lassen.",route("produktion",ctx),"Briefing öffnen"),
+      task("chart","Woran messen wir es?",growthName(platform)+" je 1.000 Aufrufe","Nach "+windows[age_hours]+" prüfen. "+(m.n<5 ? "Für einen Vergleich fehlen passende Videos." : "Mit ähnlichen Videos vergleichen."),
+        drill(m,growth(platform)),m.value == null ? "Datenlücke prüfen" : "Zum Vergleich")),
+    section("Archiv und Wirkung",link(archive,"more",platforms[platform],icon("arrow"))),
+    node("div","stats",
+      metric("Videos",number(c.video_count),"Im Archiv",route("archiv",{...ctx,kind:"VIDEO"}),"video"),
+      metric("Fotos",number(c.photo_count),"Im Archiv",route("archiv",{...ctx,kind:"PHOTO"}),"photo"),
+      metric(growthName(platform)+" / 1.000",m.value == null ? "Nicht messbar" : number(m.value),rateInfo(m),drill(m,growth(platform)),"growth"),
+      metric("Geteilt / 1.000",shares.value == null ? "Nicht messbar" : number(shares.value),rateInfo(shares),drill(shares,"shares"),"share")),
+    details("Wie wird verglichen?",hint("Archivzahlen umfassen alle Veröffentlichungen auf "+platforms[platform]+". Die Raten beziehen sich auf Videos mit belegtem Messalter von "+windows[age_hours]+"."),
+      hint("Die Übersicht umfasst alle Themen, Formate und Laufzeiten. "+b.uncertainty),hint("Für den nächsten Versuch: "+b.next_test.comparison),action("Zu den Messwerten",route("experimente",ctx))),
+    section("Zuletzt veröffentlicht",action("Alle Beiträge",archive)),
+    latest.items.length ? gallery(latest.items,location.hash || "#uebersicht") : hint("Auf dieser Plattform sind noch keine Beiträge im Archiv.")];
+}
+
+// Dates are Berlin calendar days, including changes between summer and winter time.
+function boundary(value,end=false) {
+  if (!value) return null;
+  const time = end ? "T23:59:59.999999" : "T00:00:00";
+  const parts = berlin({timeZoneName:"longOffset"}).formatToParts(new Date(value+time+"Z"));
+  return value+time+parts.find(x => x.type === "timeZoneName").value.slice(-6);
+}
+const cleanArchive = q => Object.fromEntries(["platform","age_hours","kind","topic","format","coverage","q","since","until","sort","offset","layout"]
+  .filter(key => q[key]).map(key => [key,q[key]]));
+function archiveForm(q,topics) {
+  const box = node("form","filters");
+  const controls = [
+    input("q","Suche","search",q.q,"Titel suchen"),
+    choice("platform","Plattform",{"":"Alle Plattformen",...platforms},q.platform),
+    choice("kind","Beitragstyp",{"":"Alle Beiträge",VIDEO:"Videos",PHOTO:"Fotos"},q.kind),
+    choice("format","Format",{"":"Alle Formate",...formats},q.format),
+    choice("sort","Sortieren", {newest:"Neueste zuerst",oldest:"Älteste zuerst",title:"Titel A–Z"},q.sort),
+    choice("topic","Thema",Object.fromEntries([["","Alle Themen"],...topics.map(t=>[t,t])]),q.topic),
+    input("since","Von","date",q.since),input("until","Bis","date",q.until),
+    choice("coverage","Messwerte für Videos",{"":"Alle Datenstände",measured:"Mit Messwerten",unmeasured:"Ohne Messwerte",
+      dated:"Mit Datenstand",undated:"Ohne Datenstand",missing_growth:"Ohne Zuwachswert"},q.coverage)
+  ];
+  const submit = node("button","primary","Anwenden"); submit.type = "submit";
+  const actions = row(submit,link(route("archiv",{layout:q.layout}),"clear","Zurücksetzen"));
+  const summary = Object.entries({platform:platforms,kind:{VIDEO:"Videos",PHOTO:"Fotos"},format:formats,topic:{},since:{},until:{},coverage:{}})
+    .filter(([name])=>q[name]).map(([name,names])=>Object.hasOwn(names,q[name]) ? names[q[name]] :
+      name === "topic" ? q[name] : name === "coverage" ? "Messwerte" : day(q[name]));
+  const advanced = details("Filter und Sortierung"+(summary.length ? " · "+summary.join(" · ") : ""),node("div","advanced",controls.slice(1)));
+  const narrow = matchMedia("(max-width:680px)");
+  if (narrow.matches) box.append(controls[0],advanced,actions);
+  else box.append(...controls,actions);
+  const form = box.elements;
+  form.kind.onchange = () => {
+    if (form.kind.value === "PHOTO") {
+      form.format.value = "photo"; form.coverage.value = "";
+    } else if (form.format.value === "photo") form.format.value = "";
+  };
+  form.format.onchange = () => {
+    if (form.format.value) form.kind.value = form.format.value === "photo" ? "PHOTO" : "VIDEO";
+    if (form.format.value === "photo") form.coverage.value = "";
+  };
+  form.coverage.onchange = () => {
+    if (form.coverage.value) {
+      form.kind.value = "VIDEO";
+      if (form.format.value === "photo") form.format.value = "";
+    }
+  };
+  box.addEventListener("submit",event => {
+    event.preventDefault();
+    form.until.setCustomValidity(form.since.value && form.until.value && form.since.value > form.until.value ?
+      "Das Ende liegt vor dem Beginn." : "");
+    if (!form.until.validity.valid) advanced.open = true;
+    if (box.reportValidity()) go(route("archiv",{...Object.fromEntries(new FormData(box)),age_hours:q.age_hours,layout:q.layout}));
+  });
+  box.addEventListener("input",() => form.until.setCustomValidity(""));
+  return box;
+}
+async function archive(params) {
+  const q = cleanArchive(params), {layout,since,until,age_hours,...filters} = q;
+  const data = await api("videos",{...filters,since:boundary(since),until:boundary(until,true),limit:20});
+  const compact = layout === "tabelle";
+  const toggle = node("div","switch",...[["karten","Karten","cards"],["tabelle","Tabelle","rows"]].map(([key,title,name]) => {
+    const a = link(route("archiv",{...q,layout:key}),"",icon(name),title);
+    if (compact === (key==="tabelle")) a.setAttribute("aria-current","true");
+    return a;
+  }));
+  const back = route("archiv",q);
+  const pager = row();
+  if (data.offset) pager.append(link(route("archiv",{...q,offset:Math.max(0,data.offset-data.limit)}),"btn",icon("back"),"Zurück"));
+  if (data.offset+data.limit < data.total) pager.append(link(route("archiv",{...q,offset:data.offset+data.limit}),"btn","Weiter",icon("arrow")));
+  const rows = data.items.map(v => {
+    const a = link(postRoute(v.id,back),"entry",v.title); a.id = "post-"+v.id;
+    return [a,platforms[v.platform],formats[v.format],published(v),v.kind === "PHOTO" ? "" : duration(v.duration_seconds),
+      v.kind === "PHOTO" ? "Foto" : !v.measurement_count ? "Keine Messwerte" : v.last_as_of ? date(v.last_as_of) : "Stand offen"];
+  });
+  const title = data.total === 1 ? "1 Beitrag" : number(data.total)+" Beiträge";
+  return [heading("Videoarchiv","Videos und Fotos",toggle), archiveForm(q,data.topics),
+    node("div","resultline",node("strong","",title),data.total>data.limit ? hint((data.offset+1)+"–"+(data.offset+data.items.length)+" von "+data.total) : null),
+    !data.items.length ? card(h("Keine passenden Beiträge"),hint("Prüfe Suchbegriff, Zeitraum und Filter."),action("Alle Beiträge anzeigen","#archiv")) :
+      compact ? table(["Titel","Plattform","Format","Veröffentlicht","Laufzeit","Datenstand"],rows) : gallery(data.items,back), pager];
+}
+function backLink(q) {
+  const dest = /^#(archiv|uebersicht)(\?|$)/.test(q.back || "") ? q.back : "#archiv";
+  const a = link(dest,"back",icon("back"),dest.startsWith("#archiv") ? "Zum Videoarchiv" : "Zur Übersicht");
+  a.addEventListener("click",event => {
+    if (history.state?.from === dest && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault(); history.back();
+    }
+  });
+  return a;
+}
+function measurementTable(rows) {
+  return table(["Kennzahl","Wert","Quelle","Datenstand","Abgerufen"],rows.map(m=>[
+    details(label(m.metric),hint(m.definition),hint("Einheit: "+m.unit+" · "+m.kind),
+      m.position_seconds != null ? hint("Position "+number(m.position_seconds)+" s") : null,
+      m.period_start ? hint(date(m.period_start)+" – "+date(m.period_end)) : null),
+    valueWithUnit(m),sources[m.source],date(m.as_of),date(m.fetched_at)]));
+}
+function diagnosis(d,v,ctx) {
+  const stages = d.stages.filter(s=>!["followers_gained","subscribers_gained","shown_in_feed","stayed_to_watch"].includes(s.metric)
+    || s.metric === growth(v.platform) || (v.platform === "youtube" && v.format === "short" && ["shown_in_feed","stayed_to_watch"].includes(s.metric)));
+  return details("Vergleich nach "+windows[ctx.age_hours],hint(d.time_intervals_reason || "Eine zeitlich aufgelöste Bindungskurve liegt vor."),
+    stages.length ? table(["Kennzahl","Wert","Median","Vergleichsvideos"],stages.map(s => [
+      label(s.metric),s.value == null ? action("Wert fehlt",sourceRoute(ctx,s.metric,v.id)) : valueWithUnit(s),
+      s.median == null ? "nicht belastbar" : number(s.median),String(s.n)])) : null,
+    d.time_intervals ? table(["Position","Bindung"],d.time_intervals.points.map(x=>[duration(x.position_seconds),valueWithUnit({...x,unit:d.time_intervals.unit})])) : null,
+    hint("Unter fünf Fällen bleibt der Vergleich offen. Auch die Nachrichtenlage kann das Ergebnis beeinflussen."));
+}
+async function post(q) {
+  const res = await api("videos/"+positiveId(q.id)), v = res.video, photo = v.kind === "PHOTO";
+  const ctx = context({...q,platform:v.platform}), rows = res.measurements;
+  const d = photo ? null : await api("videos/"+v.id+"/diagnosis",{hours:ctx.age_hours});
+  const missing = !v.published_at ? "published_at" : !v.measurement_count ? "views" : !v.last_as_of ? "as_of" :
+    !v.has_growth ? growth(v.platform) : null;
+  const next = photo ? external("Fotobeitrag prüfen",original(v)) : missing ?
+    action(({published_at:"Uhrzeit prüfen",as_of:"Datenstand prüfen",views:"Messwerte prüfen"})[missing] || growthName(v.platform)+" prüfen",sourceRoute(ctx,missing,v.id,missing === "as_of" ? rows[0]?.source : null))
+    : action("Zum Vergleich",route("experimente",ctx));
+  return [backLink(q),node("article","feature",preview(v,"large"),node("div","featuretext",
+    kicker(platforms[v.platform]+" · "+formats[v.format]),h(v.title,1),
+    hint(published(v)+(photo ? "" : " · "+duration(v.duration_seconds))),
+    row(external("Originalbeitrag",original(v)),external("Primärquelle",v.source_url)),
+    hint("Plattform-ID: "+v.video_id+(v.topic ? " · "+v.topic : "")),
+    photo ? hint("Fotos werden getrennt geführt. Sie zählen nicht in die Videostatistik.") :
+      hint("Letzter belegter Datenstand: "+date(v.last_as_of)),
+    h("Nächster Schritt",3),next)),
+    photo ? null : section("Messwerte",node("span","sub",number(v.measurement_count)+" Beobachtungen")),
+    !photo && res.data_quality.conflicting.length ? note("Widersprüchliche Werte zum selben Stand. Bitte die Einzelbelege prüfen.") : null,
+    !photo && res.data_quality.unknown_as_of ? hint("Bei "+res.data_quality.unknown_as_of+" Beobachtungen ist nur der Abruf bekannt.") : null,
+    !photo && !rows.length ? card(h("Keine Messwerte"),action("Datenquelle prüfen",sourceRoute(ctx,"views",v.id))) : null,
+    rows.length ? measurementTable(rows.slice(0,12)) : null,
+    rows.length>12 ? details("Weitere Beobachtungen ("+(rows.length-12)+")",measurementTable(rows.slice(12))) : null,
+    rows.length === res.data_quality.history_limit ? note("Die Ansicht ist auf die letzten "+rows.length+" Beobachtungen begrenzt.") : null,
+    d ? diagnosis(d,v,ctx) : null];
+}
+
+function positiveId(input) {
+  if (!/^[1-9]\d{0,17}$/.test(input || "")) throw new Error("Unbekannte Beitrags-ID.");
+  return input;
+}
+function uuid(input) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(input || "")) throw new Error("Unbekannte Kennung.");
+  return input;
+}
+async function selectedTopic(q) {
+  if (q.idea) {
+    const i = (await api("ideas")).items.find(x => x.id === uuid(q.idea));
+    if (!i) throw new Error("Diese Themenkarte ist nicht verfügbar.");
+    return i;
+  }
+  if (q.from) {
+    const {video:v} = await api("videos/"+positiveId(q.from));
+    return {title:v.topic || v.title,reference:v.title,audience_question:"Was ist seit dem Beitrag passiert und welchen nächsten Schritt belegt die Quelle?",
+      source_url:v.source_url,rights:"pending",stage:"unknown",source_segments:v.source_segments,
+      missing:"Aktueller Verfahrensstand und Freigabe müssen geprüft werden.",
+      next_step:"Originalbeitrag mit der Primärquelle abgleichen und nach einem neuen Beschluss suchen."};
+  }
+  return null;
+}
+async function editorial(q) {
+  const [ideas,series,refs] = await Promise.all([api("ideas"),api("series"),api("videos",{kind:"VIDEO",has_source:true,limit:4})]);
+  return [heading("Redaktion","Themen und Reihen"),section("Themenkarten"),
+    ideas.items.length ? group(ideas.items.map(i => link(ideaLink(i,q),"panel",kicker(rights[i.rights]),h(i.title,3),p(i.audience_question),hint(i.next_step)))) :
+      hint("Noch keine gespeicherte Themenkarte."),
+    refs.items.length ? section("Recherchevorschläge aus dem Archiv") : null,
+    group(refs.items.map(v => link(proposal({...q,from:v.id}),"panel",kicker(v.topic || platforms[v.platform]),h(v.title,3),p("Was ist seitdem passiert?"),node("span","cta","Themenkarte öffnen",icon("arrow"))))),
+    section("Reihen"),group(series.items.map(s => card(h(s.title,3),p(s.summary),hint(s.metric),
+      ...s.episodes.map(e=>link(ideaLink(e,q),"more",e.title+" · "+date(e.due_at))))))];
+}
+async function topic(q) {
+  const i = await selectedTopic(q);
+  if (!i) throw new Error("Themenkarte fehlt.");
+  const drafts = (await api("productions")).items.filter(d => d.source_url && d.source_url === i.source_url);
+  const next = route("produktion",{...context(q),idea:q.idea,from:q.from});
+  return [link("#redaktion","back",icon("back"),"Redaktion"),heading(i.title,i.reference ? "Recherchevorschlag aus dem Archiv" : "Themenkarte"),
+    group(card(kicker(i.reference ? "Redaktionelle Prüffrage" : "Zuschauerfrage"),h(i.audience_question),i.reference ? hint(i.reference) : null,external("Primärquelle",i.source_url)),
+      card(kicker("Nächster Schritt"),h(i.next_step),action("Briefing öffnen",next))),
+    section("Prüfstand"),group(card(h("Verfahren und Rechte",3),p(stages[i.stage]+" · Rechte: "+rights[i.rights]),i.due_at ? hint("Wiedervorlage: "+date(i.due_at)) : null),
+      card(h("Belege und Unsicherheit",3),p(i.supporting || "Bestätigung steht aus."),hint(i.objection || i.missing || "Gegenargument noch offen."))),
+    ...drafts.map(d => action("Gespeichertes Briefing zur selben Quelle · "+platforms[d.platform],route("produktion",{saved:d.id})))];
+}
+function download(name,content,type) {
+  const url = URL.createObjectURL(new Blob([content],{type})), a = link(url,"");
+  a.download = "zeitkante-"+name;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function segmentList(segments) {
+  return segments?.length ? table(["Originalzeit","Sprecher","Originalwortlaut","Schnitt"],segments.map(s=>[
+    number(s.start_seconds)+" – "+number(s.end_seconds)+" s",s.speaker,s.original_quote,s.edited_quote || "Keine Änderung dokumentiert"
+  ])) : hint("Wortlaut, Sprecher und Originalzeit sind noch zu belegen.");
+}
+function draftList(items) {
+  return items.map(d=>card(kicker(platforms[d.platform]+" · "+date(d.created_at)),h(d.topic || d.variant,3),
+    row(action("Gespeichertes Briefing",route("produktion",{saved:d.id})),action("Schnittentwurf öffnen",route("entwurf",{id:d.id})))));
+}
+async function production(q) {
+  const ctx = context(q), i = await selectedTopic(q);
+  const saved = q.saved ? (await api("productions/"+uuid(q.saved))).production : null;
+  const b = saved ? {...saved.briefing,briefing_id:saved.briefing_id} :
+    await api("briefing",{...ctx,idea_id:q.idea,archive_id:q.from,topic:q.topic,format:q.format});
+  const library = (await api("productions")).items;
+  const match = saved || library.find(d => d.briefing_id === b.briefing_id);
+  const related = i?.source_url ? library.filter(d=>d.source_url===i.source_url && d.id !== match?.id) : [];
+  const variants = {originalton:"Originalton",zuschauerfrage:"Zuschauerfrage",belegte_folge:"Belegte Folge"};
+  const question = i?.audience_question || b.audience_question;
+  return [heading("Schnittbriefing",saved ? "Gespeichertes Briefing · "+platforms[b.platform] : "Produktion",saved ? null : scope("produktion",q,true)),
+    i ? h(i.title) : null,group(card(kicker(i?.reference ? "Prüffrage" : "Zuschauerfrage"),h(question),external("Primärquelle",i?.source_url || saved?.source_url)),
+      card(kicker("Schnittentscheidung"),p(b.recommended_edit),match ? action("Schnittentwurf öffnen",route("entwurf",{id:match.id})) :
+        action("Schnittentwurf öffnen",route("entwurf",{...ctx,idea:q.idea,from:q.from,format:q.format,topic:q.topic,brief:b.briefing_id})))),
+    section("Drei Einstiege"),group(b.hook_variants.map(x=>card(h(variants[x.type] || x.type,3),p(x.first_frame),
+      hint(x.first_words || "Wortlaut aus der Quelle belegen."),p(x.payoff)))),
+    details("Belege, Grenzen und Vorgaben",p(b.hypothesis),p(b.uncertainty),
+      hint(b.sample_size+" passende Videos · Datenstand "+date(b.data_as_of)),...b.constraints.map(x=>p(x)),
+      ...b.comparison_videos.map(x=>external(x.title,x.url)),hint("Briefing-ID: "+b.briefing_id)),
+    row(button("Briefing als JSON",()=>download("briefing.json",JSON.stringify(b,null,2),"application/json")),
+      button("Als Text",()=>download("briefing.txt",[question,b.hypothesis,b.recommended_edit,...b.constraints,b.uncertainty].join("\n"),"text/plain"))),
+    !saved && library.length ? section(related.length ? "Gespeicherte Entwürfe zur selben Quelle" : "Weitere gespeicherte Entwürfe") : null,
+    !saved && library.length ? group(draftList(related.length ? related : library)) : null];
+}
+async function draft(q) {
+  if (!q.id) {
+    const i = await selectedTopic(q), ctx = context(q);
+    const b = await api("briefing",{...ctx,idea_id:q.idea,archive_id:q.from,topic:q.topic,format:q.format});
+    if (b.briefing_id !== q.brief) return [heading("Briefing hat sich geändert"),action("Briefing erneut öffnen",route("produktion",{...ctx,from:q.from,idea:q.idea,format:q.format,topic:q.topic}))];
+    const segments = b.source_segments || [];
+    const select = choice("variant","Einstieg",{"originalton":"Originalton","zuschauerfrage":"Zuschauerfrage","belegte_folge":"Belegte Folge"},"originalton");
+    const renderVariant = () => {
+      const current = b.hook_variants.find(x => x.type === select.querySelector("select").value);
+      frame.replaceChildren(h(current.first_frame,3),p(current.first_words || "Originalsatz noch zu prüfen."),hint(current.payoff));
+    };
+    const frame = node("div","variant"); renderVariant();
+    select.addEventListener("change",renderVariant);
+    const save = button("Entwurf herunterladen",()=>{
+      const payload = {briefing_id:b.briefing_id,variant:select.querySelector("select").value,source_url:i?.source_url || null,
+        source_segments:segments,decisions:{question:i?.audience_question || b.audience_question,change:b.recommended_edit}};
+      download("schnittentwurf.json",JSON.stringify(payload,null,2),"application/json");
+    },"primary");
+    return [heading("Schnittentwurf","Arbeitskopie · "+platforms[b.platform]),card(h(i?.title || i?.audience_question || b.audience_question),
+      i?.title ? p(i.audience_question) : null,external("Primärquelle",i?.source_url),select,frame),
+      section("Originalausschnitte"),segmentList(segments),hint("Lesemodus. Der Download enthält eine Arbeitskopie für den Produktionsclient. Es wird nichts im Studio gespeichert oder veröffentlicht."),
+      row(save,action("Zurück zum Briefing",route("produktion",{...ctx,from:q.from,idea:q.idea,format:q.format,topic:q.topic})))];
+  }
+  const {production:d,checks} = await api("productions/"+uuid(q.id));
+  const cut = d.decisions;
+  return [heading("Schnittentwurf","Gespeichert · "+platforms[d.briefing.platform]),
+    card(h(d.variant),p(d.briefing.audience_question),row(external("Primärquelle",d.source_url),action("Gespeichertes Briefing",route("produktion",{saved:d.id}))),
+      hint("Erstellt: "+date(d.created_at)+" · Briefing-ID: "+d.briefing_id)),
+    section("Originalausschnitte"),segmentList(cut.source_segments),
+    ...(cut.context_flags || []).map(x=>note(x.reason)),section("Exportprüfung"),
+    !checks.length ? hint("Noch keine Datei geprüft.") : checks.map(x=>card(h("Prüfung "+results[x.status],3),hint(date(x.checked_at)+" · "+duration(x.duration_seconds)),
+      node("code","",x.file_sha256),details("Einzelprüfungen",table(["Prüfpunkt","Status","Befund"],x.checks.map(y=>[y.name,results[y.status],y.message])))))];
+}
+
+async function experiments(q) {
+  const ctx = context(q), {platform,age_hours} = ctx;
+  const [exp,weekly,b] = await Promise.all([api("experiments",{platform}),api("reports/weekly"),api("briefing",{...ctx,format:q.format})]);
+  const r = weekly.platforms[platform];
+  const rows = [["followers",growth(platform)],["shares","shares"],["comments","comments"]].map(([key,metric])=>{
+    const m = b.metrics[key+"_per_1000_views"];
+    return [label(metric), m.value == null ? action("Daten fehlen",sourceRoute(ctx,metric)) : number(m.value),
+      number(m.absolute),number(m.views),number(m.median),m.n+" / "+b.sample_size,m.source ? sources[m.source] : "unbekannt"];
+  });
+  return [heading("Experimente","Vergleich und Wochenbericht",scope("experimente",q,true)),
+    section("Nach "+windows[age_hours]),table(["Kennzahl","Je 1.000","Absolut","Aufrufe","Median je 1.000","Abdeckung","Quelle"],rows),
+    hint(b.uncertainty+" Letzter belegter Stand: "+date(b.data_as_of)),
+    details("Vergleichsgruppe ("+b.sample_size+")",p("Auswahl nach Plattform, Messalter und "+(q.format ? "Format "+formats[q.format] : "allen Formaten")+". Thema und Dauer sind hier nicht eingeschränkt."),hint("Ziel für den nächsten Versuch: "+b.next_test.comparison),
+      ...b.comparison_videos.map(x=>external(x.title,x.url))),
+    section("Wochenbericht · "+platforms[platform]),hint(date(weekly.period_start)+" – "+date(weekly.period_end)+" · "+r.published_video_count+" veröffentlichte Videos, alle Formate"),
+    group(card(kicker("Beibehalten"),p(r.keep || "Noch kein belastbares Ergebnis.")),
+      card(kicker("Nächster Versuch"),p(r.next_change)),card(kicker("Offene Frage"),p(r.open_question || "Keine Frage erfasst."))),
+    section("Schnittversuche"),!exp.items.length ? hint("Noch kein Versuch dokumentiert.") :
+      group(exp.items.map(x=>card(h(x.hypothesis,3),p(x.change),hint(x.comparison),hint("Prüfen: "+date(x.review_at)),p(x.result || "Ergebnis offen."))))];
+}
+function instructions(key,platform) {
+  if (key === "published_at") return "Den genauen Veröffentlichungszeitpunkt mit Zeitzone im Beitrag prüfen. Ohne Uhrzeit bleibt das Messalter offen.";
+  if (key === "as_of") return "Im Bericht nach dem ausgewiesenen Datenstand suchen. Ein Abrufzeitpunkt ersetzt ihn nicht.";
+  if (key === growth(platform)) return "Im Einzelbericht direkt zugerechnete "+growthName(platform)+" und Aufrufe zum selben Datenstand prüfen. Kanalzuwachs lässt sich keinem einzelnen Video zuordnen.";
+  if (key === "retention_curve") return "Prüfen, ob der Videobericht eine Kurve mit belegten Sekundenpositionen enthält.";
+  return "Im Einzelbericht „"+label(key)+"“, Einheit und ausgewiesenen Datenstand prüfen. Fehlende frühere Stundenwerte offenlassen.";
+}
+function sourceCard(name,s,platform,focus) {
+  const rows = Object.entries(s.metrics).filter(([key,m])=>
+    m.available || ["views",growth(platform),"shares","average_watch_seconds","completion_rate","retention_curve",focus].includes(key)
+    || platform==="youtube" && ["engaged_views","shown_in_feed","stayed_to_watch"].includes(key));
+  const title = ({importiert:"Import bestätigt",nur_abruf_nachgewiesen:"Abruf ohne Messwerte",kein_import_nachgewiesen:"Kein Import belegt"})[s.status];
+  return card(h(sources[name]),p(title),hint("Letzter Abruf: "+date(s.last_fetched_at)),hint("Datenstand: "+date(s.last_known_as_of)),
+    details("Abdeckung nach Kennzahl",table(["Kennzahl","Videos"],rows.map(([k,m])=>[label(k),m.available+" von "+m.eligible]))));
+}
+async function data(q) {
+  const ctx = context(q), {platform} = ctx;
+  const [co,jobs,detail] = await Promise.all([api("coverage",{platform}),api("measurement-jobs",{limit:100}),
+    q.video ? api("videos/"+positiveId(q.video)) : null]);
+  const r = co[platform], key = q.metric;
+  const source = Object.hasOwn(r.sources,q.source) ? q.source : platform+"_studio", s = r.sources[source], m = Object.hasOwn(s.metrics,key) ? s.metrics[key] : null;
+  const metricName = key === "published_at" ? "Veröffentlichungszeit" : key === "as_of" ? "Datenstand" : label(key);
+  const c = key === growth(platform) ? "missing_growth" : key === "as_of" ? "undated" : "";
+  const check = key ? node("article","panel check",kicker(sources[source]),h(metricName+" prüfen"),
+    detail ? p(detail.video.title) : null,p(instructions(key,platform)),
+    m ? hint("Abdeckung in "+sources[source]+": "+m.available+" von "+m.eligible+" Videos über alle Messalter.") : null,
+    hint("Für den Vergleich nach "+windows[ctx.age_hours]+" müssen Veröffentlichung und Messzeit nachgewiesen sein."),
+    row(detail ? action("Zurück zum Beitrag",q.back?.startsWith("#beitrag?") ? q.back : route("beitrag",{id:detail.video.id,...ctx})) :
+      action(c ? "Betroffene Videos" : "Videos im Archiv",route("archiv",{...ctx,kind:"VIDEO",coverage:c})),
+      external(sources[platform+"_studio"]+(source===platform+"_studio" ? " öffnen" : " zum Abgleich öffnen"),platform === "youtube" ? "https://studio.youtube.com/" : "https://www.tiktok.com/tiktokstudio/content"))) : null;
+  return [heading("Datenquellen",platforms[platform],scope("quellen",ctx)),check,
+    section("Quellen und Abdeckung"),group([source,...Object.keys(r.sources).filter(n=>n!==source)].map(name=>sourceCard(name,r.sources[name],platform,key))),
+    section("Kanalweite Messungen"),table(["Kennzahl","Wert","Zeitraum Ende","Quelle"],r.channel_observations.map(x=>[label(x.metric),valueWithUnit(x),date(x.period_end),sources[x.source]])),
+    section("Messaufträge"),table(["Video","Messalter","Fällig","Status"],jobs.items.filter(x=>x.platform===platform).map(x=>[
+      x.video_id,windows[x.age_hours],date(x.due_at),({pending:"geplant",leased:"in Bearbeitung",done:"erfasst"})[x.state]])),
+    jobs.items.length===100 ? hint("Auswahl aus den 100 zuletzt fälligen Aufträgen beider Plattformen.") : null];
+}
+
+const pages = {uebersicht:overview,archiv:archive,beitrag:post,redaktion:editorial,thema:topic,produktion:production,entwurf:draft,experimente:experiments,quellen:data};
+const parentPage = {beitrag:"archiv",thema:"redaktion",entwurf:"produktion"};
+let serial = 0;
+const current = () => location.hash || "#uebersicht";
+function go(dest) {
+  if (dest===current()) void render();
+  else navigate(dest);
+}
+function remember() {
+  const el = document.activeElement;
+  history.replaceState({...history.state,focus:el?.id || "",scroll:scrollY},"");
+}
+function navigate(dest) {
+  const from = current();
+  remember();
+  history.pushState({from},"",dest);
+  void render();
+}
+async function render(restore=false) {
+  const request = ++serial;
+  const [page,params] = current().slice(1).split("?");
+  const q = Object.fromEntries(new URLSearchParams(params));
+  const state = history.state, focus = restore && state?.focus;
+  for (const a of document.querySelectorAll("nav a")) {
+    if (a.hash==="#"+(parentPage[page] || page)) a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
+  }
+  $("status").textContent = "Studio wird geladen …";
+  view.setAttribute("aria-busy","true");
+  try {
+    if (!Object.hasOwn(pages,page)) throw new Error("Diese Ansicht gibt es nicht.");
+    const items = await pages[page](q);
+    if (request!==serial) return;
+    view.replaceChildren(...items.flat().filter(x=>x!=null));
+  } catch (error) {
+    if (request!==serial) return;
+    const message = error.constructor === Error ? error.message : "Die Verbindung ist unterbrochen oder die Antwort unvollständig.";
+    const alert = card(h("Daten konnten nicht geladen werden",1),p(message),
+      row(button("Erneut versuchen",()=>void render(),"primary"),link("#uebersicht","more","Zur Übersicht")));
+    alert.setAttribute("role","alert"); view.replaceChildren(alert);
+  }
+  view.removeAttribute("aria-busy");
+  $("status").textContent = "";
+  const heading = view.querySelector("h1");
+  document.title = (heading?.textContent || "Redaktion")+" · Zeitkante Studio";
+  if (heading) heading.tabIndex = -1;
+  (focus && $(focus) || heading || $("inhalt")).focus({preventScroll:true});
+  window.scrollTo(0,restore && state?.scroll || 0);
+}
+async function health() {
+  try {
+    const info = await api("health");
+    $("system-state").textContent = (info.data_mode === "test" ? "Testbetrieb" : "Privat")+" · "+info.version;
+    $("system-state").className = "system "+info.data_mode;
+  } catch {
+    $("system-state").className = "system";
+    $("system-state").textContent = "Verbindung offen";
+  }
+}
+$("refresh").append(icon("refresh"));
+$("refresh").onclick = () => { void health(); void render(); };
+history.scrollRestoration = "manual";
+window.addEventListener("popstate",()=>void render(true));
+document.addEventListener("click",event=>{
+  const a = event.target.closest("a[href^='#']");
+  if (!a || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (a.hash==="#inhalt") { $("inhalt").focus(); return; }
+  if (a.hash===current()) { void render(); return; }
+  if (a.id) a.focus({preventScroll:true});
+  navigate(a.hash);
+});
+void health();
 void render();
