@@ -1,6 +1,6 @@
 # Zeitkante Studio: Roadmap zur Betriebsreife
 
-Stand: 19. Dezember 2026. Das Dashboard **0.2.0** wurde privat ausgerollt. Den aktuellen Dienststand zeigt die authentifizierte Health-API. Diese Roadmap unterscheidet zwischen implementiert, lokal geprüft und im echten Produktionsablauf abgenommen. Ein Häkchen gibt es erst, wenn der konkrete Nachweis verlinkt ist. Wachstum ist das Ziel, nicht das versprochene Ergebnis.
+Stand: 19. Dezember 2026. Die private Dashboard-Abnahme erfolgte mit **0.2.0**. Die Abläufe für Sveni sind ab **0.3.1** im [Bedienhandbuch](tools/SVENI.md) dokumentiert. Den aktuellen Dienststand zeigt die authentifizierte Health-API. Diese Roadmap unterscheidet zwischen implementiert, lokal geprüft und im echten Produktionsablauf abgenommen. Ein Häkchen gibt es erst, wenn der konkrete Nachweis verlinkt ist. Wachstum ist das Ziel, nicht das versprochene Ergebnis.
 
 ## Zielbild und Erfolgsmessung
 
@@ -39,6 +39,8 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 | Synthetisch geprüft, Lernzyklus offen | Wöchentlicher Lernbericht | Pro Plattform ein Ergebnis zum Beibehalten, ein konkreter nächster Versuch und eine offene Frage. Vergleiche mit zulässigen Daten und Abdeckung. Redaktionelle Regeln erst nach Freigabe übernehmen, versionieren, mit Nachprüfung und Rücknahme. Keine automatische Änderung der Veröffentlichungsfrequenz. |
 
 ## Reproduzierbare Prüfungen
+
+- Der [Produktionsclient für Sveni](tools/SVENI.md) trennt einen belegten Uploadhinweis von der Verknüpfung eines geprüften Exports. Die [Bedientests](tools/test_zeitkante_operations.py) prüfen getrennte Zugänge, Vorschau, Bestätigung und Abbruch. Die [API-Tests](tests/test_studio_core.py) prüfen auch den Abgleich von Kanal, ID und Zeitquelle. Ein geprüfter Dateiname oder die Tonspur einer Plattformkopie ersetzt keinen Uploadbeleg. Die beiden realen Messabläufe bleiben offen.
 
 - Das [Dashboard](tests/browser-dashboard.cjs) wurde auf 1.440 und 375 Pixeln mit getrennten Archiv- und Testdaten geprüft. Die [Betriebsanleitung](deploy/BETRIEB.md) beschreibt den Lauf und die [gekoppelte Rückwegprobe](deploy/rehearse-upgrade.sh).
 - [Import](connectors/test_youtube_studio_shorts.py), [Kalenderberichte](connectors/test_youtube_studio_period.py), [TikTok-Einzelwerte](connectors/test_tiktok_studio.py) und [Auswertung](tests/test_observed.py) haben getrennte Testfälle. Der erste Import öffentlicher Shorts ist erfolgt. Die laufende Vollständigkeit des Archivs bleibt zu prüfen.

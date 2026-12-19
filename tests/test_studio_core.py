@@ -590,3 +590,83 @@ def test_weekly_route_keeps_platforms_separate_and_requires_real_slots(client):
     assert client.get("/api/v1/reports/weekly?age_hours=12",headers=R).status_code==422
     assert client.get("/api/v1/reports/weekly").status_code==401
     assert client.post("/api/v1/trials",headers=R,json={}).status_code==403
+
+
+def feed_example(client, precision="minute"):
+    old = {**video("Example0001"), "platform":"youtube", "channel_id":"UC" + "S"*22,
+           "url":"https://youtu.be/Example0001", "format":"long",
+           "attributes":{"published_at_precision":precision, "published_at_source":"Einzelbericht"}}
+    if precision=="date":
+        old.update(published_at=None, published_on=D.date().isoformat())
+    pk = add(client,[old])["ids"][0]
+    note = {k:old[k] for k in ("platform","channel_id","video_id")}
+    note.update(source="youtube_studio",checked_at=iso(D+timedelta(hours=1)),original_filename="Testclip.mp4",
+                published_at=iso(D+timedelta(seconds=7)), time_source="youtube_feed",
+                note="Beispiel aus dem Testkanal. Export offen.")
+    return f"/api/v1/videos/{pk}",note
+
+
+@pytest.mark.parametrize("precision",["minute","date"])
+def test_feed_proof_is_separate_and_safe_to_replay(client,precision):
+    path,note=feed_example(client,precision)
+    endpoint=path+"/publication-evidence"
+    assert client.get(path,headers=R).json()["publication_evidence"] is None
+    assert client.post(endpoint,json=note).status_code==401
+    assert client.post(endpoint,json=note,headers=R).status_code==403
+    response=client.post(endpoint,json=note,headers=W)
+    assert response.status_code==200 and response.json()["time_refined"]
+    assert client.post(endpoint,json=note,headers=W).json()["inserted"] is False
+    detail=client.get(path,headers=R).json()
+    assert detail["publication_evidence"]["linked"] is False
+    assert detail["video"]["published_at"]==note["published_at"]
+    assert detail["video"]["attributes"]["published_at_source"]=="youtube_feed"
+    assert detail["video"]["attributes"]["published_at_precision"]=="second"
+    assert client.get("/api/v1/measurement-jobs",headers=R).json()["items"]==[]
+    with connection() as db:
+        row=db.execute("SELECT * FROM publication_evidence").fetchone()
+        assert row["previous_published_at"]==(None if precision=="date" else D)
+        assert row["previous_time_source"]=="Einzelbericht"
+    for change in ({"note":"abweichende Angabe"},
+                   {"original_filename":"andere.mp4","checked_at":iso(D+timedelta(hours=2))}):
+        assert client.post(endpoint,json={**note,**change},headers=W).status_code==409
+
+
+def test_reject_wrong_upload_evidence(client,monkeypatch):
+    path,note=feed_example(client)
+    for code,changes in [
+            (409,{"video_id":"Example0002"}),(409,{"channel_id":"andererKanal"}),
+            (409,{"published_at":iso(D+timedelta(minutes=1))}),
+            (422,{"original_filename":"../film.mp4"}),(422,{"source":"tiktok_studio"}),
+            (422,{"checked_at":"2026-12-10T11:00:00"}),(422,{"published_at":None}),
+            (422,{"time_source":None}),(422,{"linked":True}),
+            (422,{"checked_at":iso(D-timedelta(seconds=1))}), (422,{"checked_at":iso(datetime.now(timezone.utc)+timedelta(days=1))})]:
+        res=client.post(path+"/publication-evidence",headers=W,json={**note,**changes})
+        assert res.status_code==code, res.text
+    monkeypatch.setenv("STUDIO_SOURCE_ACCESS_FILE","/does/not/exist")
+    assert client.post(path+"/publication-evidence",headers=W,json=note).status_code==503
+    assert client.get(path,headers=R).json()["publication_evidence"] is None
+
+
+def test_freeze_exact_or_timed_archive(client):
+    path,note=feed_example(client,"second")
+    assert client.post(path+"/publication-evidence",headers=W,json=note).status_code==409
+    with connection() as db:
+        db.execute("""UPDATE videos SET attributes='{"published_at_precision":"minute"}'""")
+    observe(client,[dict(metric(note["video_id"],source="youtube_studio"),platform="youtube",channel_id=note["channel_id"])])
+    assert client.post(path+"/publication-evidence",headers=W,json=note).status_code==409
+    assert client.get(path,headers=R).json()["video"]["published_at"]==iso(D)
+
+
+def test_tiktok_evidence_without_time(client):
+    v=video("1000000000000000001")
+    v.update(published_at=None,published_on=D.date().isoformat())
+    pk=add(client,[v])["ids"][0]
+    path=f"/api/v1/videos/{pk}"
+    note={k:v[k] for k in ("platform","channel_id","video_id")}
+    note.update(source="tiktok_studio",checked_at=iso(D),note="Kein Dateiname belegt.")
+    assert client.post(path+"/publication-evidence",headers=W,json={
+        **note, "published_at":iso(D), "time_source":"youtube_feed"}).status_code==422
+    assert client.post(path+"/publication-evidence",headers=W,json=note).status_code==200
+    detail=client.get(path,headers=R).json()
+    assert detail["publication_evidence"]["original_filename"] is None
+    assert detail["video"]["published_at"] is None

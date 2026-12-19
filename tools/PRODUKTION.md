@@ -1,5 +1,9 @@
 # Produktionsclient und Exportprüfung
 
+Für Sveni auf Beagle gilt der [Bedienablauf mit getrennten Dienstzugängen](SVENI.md).
+Dort stehen auch die Vorschau und Bestätigung für Uploadhinweise, Messwerte und
+Dateizuordnungen. Die Beispiele unten beschreiben den allgemeinen Client.
+
 Der Client benötigt Python 3.11+ und für die lokale Videoprüfung `ffmpeg` und `ffprobe`.
 Ein Dienstkonto-Token wird als `ZEITKANTE_STUDIO_TOKEN` aus einem geschützten
 Startkontext übergeben. Er gehört nicht in Argumentlisten, Dateiverläufe oder
@@ -24,8 +28,9 @@ Der Client übermittelt nur das Ergebnis, nicht das Video, den Dateipfad oder
 den Abspann. Exitcodes der Prüfung: **0** bestanden, **1** fehlgeschlagen,
 **2** offen, **3** Aufruf-/Netzfehler. Bei einem Ausfall den genehmigten
 Arbeitsablauf weiterführen und die fehlende Datengrundlage dokumentieren.
-`link-existing --metadata …` verknüpft eine unabhängig verifizierte,
-bereits veröffentlichte Plattform-ID samt `file_sha256` der geprüften Exportdatei; es veröffentlicht nichts.
+`link-existing` erstellt zuerst eine Vorschau. Erst der zweite Aufruf mit
+`--confirm` und dem Pfad dieser Vorschau verknüpft die unabhängig belegte
+Veröffentlichung mit der geprüften Exportdatei. Der Client veröffentlicht nichts.
 
 `--segments` erwartet eine JSON-Liste, z. B.
 `[{"start_seconds": 10.25, "end_seconds": 18.125, "speaker": "Name", "original_quote": "Das gilt nicht.", "edited_quote": "Das gilt."}]`.

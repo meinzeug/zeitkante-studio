@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .db import connection, migrate
+from .evidence import UploadNote, latest_evidence, record_evidence
 from .observed import observed_reports
 from .weekly import weekly_report
 from .trials import trial_router
@@ -41,7 +42,7 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.3.0"
+VERSION="0.3.1"
 MAX_BODY=3_000_000
 MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
@@ -165,8 +166,7 @@ def asset(name: str,access: Annotated[str,Depends(role)]):
 
 @app.get("/docs",include_in_schema=False)
 def documentation(access: Annotated[str,Depends(role)]):
-    return HTMLResponse("""<!doctype html><html lang="de"><meta charset="utf-8"><title>Zeitkante API</title><link rel="stylesheet" href="/assets/studio.css"><main><h1>Zeitkante Studio · API v1</h1><p><a href="/openapi.json">OpenAPI-Schema öffnen</a> · <a href="/">Zum Dashboard</a></p><p>Nur HTTPS verwenden. Lese- und Schreibzugänge: Authorization: Bearer &lt;Diensttoken&gt;. Übersicht und Referenzansicht sind per Browser-Anmeldung geschützt.</p><pre>curl -H "Authorization: Bearer $STUDIO_READ_TOKEN" \\
-  'https://studio.dorfspy.de/api/v1/briefing?platform=youtube&amp;format=short&amp;age_hours=24'</pre><p>Messwerte: POST /api/v1/measurements mit dem Objekt measurements. Nullwerte werden nicht gespeichert; as_of bleibt unbekannt, bis die Quelle den Datenstand ausweist.</p></main></html>""")
+    return HTMLResponse("""<!doctype html><html lang="de"><meta charset="utf-8"><title>Zeitkante API</title><link rel="stylesheet" href="/assets/studio.css"><main><h1>Zeitkante Studio · API v1</h1><p><a href="/openapi.json">OpenAPI-Schema öffnen</a> · <a href="/">Zum Dashboard</a></p><p>Nur HTTPS verwenden. Lese- und Schreibzugänge: Authorization: Bearer &lt;Diensttoken&gt;. Übersicht und Referenzansicht sind per Browser-Anmeldung geschützt.</p><p>Auf Beagle liest der Produktionsclient mit <code>--beagle status</code> den Dienstzustand. Die Anleitung in <code>tools/SVENI.md</code> erklärt private Ausgabedateien, Vorschau und Bestätigung.</p><p>Messwerte: POST /api/v1/measurements mit dem Objekt measurements. Nullwerte werden nicht gespeichert; as_of bleibt unbekannt, bis die Quelle den Datenstand ausweist.</p></main></html>""")
 
 
 @app.get("/openapi.json",include_in_schema=False)
@@ -408,10 +408,18 @@ def import_csv(data: CSVImport):
         return result
 
 
+@api.post("/videos/{id}/publication-evidence",dependencies=[Depends(write)])
+def upload_observation(id: int, data: UploadNote):
+    """Erfasst einen Uploadhinweis ohne Exportfreigabe, Publikation oder Messauftrag."""
+    with connection() as db:
+        return record_evidence(db, id, data)
+
+
 @api.get("/videos/{id}")
 def video_detail(id: int):
     with connection() as db:
         video=require_video(db,id)
+        evidence=latest_evidence(db,id)
         history=db.execute("""SELECT metric,value,definition,unit,scope,kind,source,as_of,fetched_at,period_start,
                                     period_end,period_from_on,period_through_on,age_hours,method,original_label,position_seconds
                              FROM observations WHERE video_pk=%s
@@ -437,7 +445,7 @@ def video_detail(id: int):
         rollups.append({"source":k[0],"metric":k[1],"definition":k[2],"unit":k[3],"value":current["value"],
                         "delta":current["value"]-earlier["value"] if earlier else None,
                         "correction_delta":current["value"]-correction["value"] if correction else None})
-    return {"video":video,"measurements":history,"latest_cumulative":rollups,
+    return {"video":video,"publication_evidence":evidence,"measurements":history,"latest_cumulative":rollups,
             "data_quality":{"conflicting":[{**dict(zip(conflict_fields,k)),"values":sorted(s),
                                              **({"source":report[0],"fetched_at":report[1]} if report else {})}
                                             for (k,report),s in conflicting.items() if len(s)>1],

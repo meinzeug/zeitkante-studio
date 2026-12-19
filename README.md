@@ -2,6 +2,19 @@
 
 Privates Redaktionsdashboard, Archiv, Messplanung und versionierte API. Die Anwendung registriert bereits erfolgte Veröffentlichungen, **sie veröffentlicht keine Beiträge**.
 
+## Produktionsablauf für Sveni
+
+Die [Anleitung auf Beagle](tools/SVENI.md) führt vom lesenden Status über
+Briefing und Dateiprüfung zur bereits bestätigten Veröffentlichung.
+Ein Uploadhinweis über `POST /api/v1/videos/{id}/publication-evidence` steht
+getrennt von der Exportabnahme in den Videodetails. Er legt keine Messaufträge
+an. Mit einem unabhängig kontrollierten YouTube-Kanalfeed darf der Schreibdienst
+ein Tagesdatum oder einen explizit minutengenauen Import innerhalb derselben
+Minute präzisieren. Die bisherige Zeit und ihre Herkunft bleiben nachvollziehbar.
+Eine bestehende Verknüpfung oder zeitgebundene Messwerte sperren die Korrektur.
+Angaben zur Erstellung ohne Zeitzone bleiben Hinweise. Niemals aus einer Video-ID
+oder aus der Abrufzeit ein Veröffentlichungsdatum ableiten.
+
 ## Start und Konfiguration
 
 Python 3.12 und PostgreSQL 16 sind die geprüfte Laufumgebung. Die Datenbank soll ausschließlich für diese Anwendung eingerichtet sein. Einen getrennten Benutzer mit Passwort oder Unix-Peer-Zugriff verwenden. Keine Secrets aus einem bestehenden Projekt übernehmen.

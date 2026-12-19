@@ -151,6 +151,20 @@ async function acceptance(browser, auth, width) {
     await imageLoaded(view.locator(".preview.large img"));
     await followOriginal("video");
 
+    // If the archive has a note for the selected video, inspect its real
+    // status and keyboard path without recording any private details.
+    const evidence = view.locator(".upload-evidence");
+    if (await evidence.count()) {
+      section("Uploadhinweis und getrennte Exportprüfung");
+      check(!await evidence.locator("a,button").count());
+      check(/Exportzuordnung offen|Export zugeordnet/.test(await evidence.innerText()));
+      await evidence.locator("summary").focus();
+      await page.keyboard.press("Enter");
+      check(await evidence.locator("details[open]").count() === 1);
+      check(await evidence.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+        Array.from(el.querySelectorAll("dd")).every(d => d.scrollWidth <= d.clientWidth + 1)));
+    }
+
     section("Zurück mit Filtern und Tabellenansicht");
     await page.goBack();
     await ready("archiv", view.locator("#" + id));

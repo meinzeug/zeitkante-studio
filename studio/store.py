@@ -64,9 +64,9 @@ def upsert_video(db, item):
     """,args).fetchone()
 
 
-def video_identity(db, platform, channel, id, *, for_update=False):
+def video_identity(db, platform, channel, id, *, for_update=False, for_share=False):
     return db.execute("SELECT id,published_at,published_on,published_at_precision,kind,duration_seconds,format FROM videos"
-                      " WHERE platform=%s AND channel_id=%s AND video_id=%s" + (" FOR UPDATE" if for_update else ""),
+                      " WHERE platform=%s AND channel_id=%s AND video_id=%s" + (" FOR UPDATE" if for_update else " FOR SHARE" if for_share else ""),
                       (platform,channel,id)).fetchone()
 
 
@@ -74,7 +74,8 @@ def measurement_args(db, item):
     args=item.model_dump(mode="json")
     video=None
     if item.scope=="video":
-        video=video_identity(db,item.platform,item.channel_id,item.video_id)
+        # Keep the publication clock stable through a simultaneous feed refinement.
+        video=video_identity(db,item.platform,item.channel_id,item.video_id,for_share=True)
         if not video:
             raise HTTPException(422,"Messwert kann keinem importierten Video zugeordnet werden.")
         if item.position_seconds is not None and video["duration_seconds"] and item.position_seconds>video["duration_seconds"]:

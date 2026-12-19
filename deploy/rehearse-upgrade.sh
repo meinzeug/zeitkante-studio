@@ -103,6 +103,8 @@ with psycopg.connect(dsn, autocommit=True) as db:
                   "experiments", "series", "studio_deployment")
         if "005_editorial.sql" in migrations():
             tables += ("audience_questions", "audience_question_posts")
+        if "006_publication_evidence.sql" in migrations():
+            tables += ("publication_evidence",)
         for table in tables:
             fields = "to_jsonb(t)"
             if table == "videos":
@@ -119,7 +121,7 @@ with psycopg.connect(dsn, autocommit=True) as db:
                 for row in rows:
                     digest.update(row)
                     count += 1
-            if count or table not in ("audience_questions", "audience_question_posts"):
+            if count or table not in ("audience_questions", "audience_question_posts", "publication_evidence"):
                 result[table] = [count, digest.hexdigest()]
         return result
 

@@ -16,13 +16,13 @@ const sources = {youtube_studio:"YouTube Studio", tiktok_studio:"TikTok Studio",
   youtube_data_api:"YouTube Data API", youtube_analytics:"YouTube Analytics", tiktok_api:"TikTok API", csv:"CSV", manual:"Manuelle Eingabe"};
 const metrics = {views:"Aufrufe", shares:"Geteilt", likes:"Likes", comments:"Kommentare", saves:"Gespeichert",
   followers_gained:"Gewonnene Follower", subscribers_gained:"Gewonnene Abos", retention_curve:"Bindungskurve",
-  completion_rate:"Abschlussrate", average_watch_seconds:"Ø Wiedergabezeit", watch_seconds:"Wiedergabezeit gesamt",
+  completion_rate:"Abschlussrate", average_watch_seconds:"Ø Wiedergabezeit", watch_seconds:"Wiedergabezeit gesamt", watch_hours:"Wiedergabezeit gesamt",
   engaged_views:"Engaged Views", shown_in_feed:"Im Shorts-Feed gezeigt", stayed_to_watch:"Weitergeschaut",
   shorts_feed_reported_watch_share:"Shorts-Feed · angesehen",shorts_feed_reported_swipe_share:"Shorts-Feed · weggewischt",
   traffic_shorts_feed:"Aufrufe aus dem Shorts-Feed",net_subscribers:"Abos (netto)",net_followers:"Follower (netto)",
   early_retention:"Bindung am Anfang", reach:"Reichweite", returning_viewers:"Wiederkehrende Zuschauer",
   impressions:"Impressionen", average_viewed_percentage:"Ø Wiedergabe in Prozent", impressions_click_through_rate:"Klickrate"};
-const units = {seconds:"s", percent:"%", count:"", ratio:"Anteil", percentage:"%"};
+const units = {seconds:"s", hours:"Std.", percent:"%", count:"", ratio:"Anteil", percentage:"%"};
 const rights = {pending:"Prüfung offen",verified:"geprüft",not_granted:"nicht erteilt"};
 const stages = {announcement:"Ankündigung",motion:"Antrag",debate:"Debatte",decision:"Entscheidung",effective:"in Kraft",unknown:"unbekannt"};
 const results = {open:"offen",passed:"bestanden",failed:"nicht bestanden"};
@@ -30,7 +30,7 @@ const growth = platform => platform === "youtube" ? "subscribers_gained" : "foll
 const growthName = platform => platform === "youtube" ? "Abos" : "Follower";
 const label = key => Object.hasOwn(metrics,key) ? metrics[key] : key;
 const valueWithUnit = m => (m.kind==="estimate" ? "≈ " : "")+number(m.value) + " " + (Object.hasOwn(units,m.unit) ? units[m.unit] : m.unit);
-const unitName = key => ({seconds:"Sekunden",count:"Anzahl",percent:"Prozent",ratio:"Anteil"})[key] || key;
+const unitName = key => ({seconds:"Sekunden",hours:"Stunden",count:"Anzahl",percent:"Prozent",ratio:"Anteil"})[key] || key;
 const period = m => m.period_from_on ? day(m.period_from_on)+" – "+day(m.period_through_on) :
   m.period_start ? date(m.period_start)+" – "+date(m.period_end) : "Seit Veröffentlichung";
 function duration(seconds) {
@@ -393,6 +393,27 @@ function diagnosis(d,v,ctx) {
     d.time_intervals ? table(["Position","Bindung"],d.time_intervals.points.map(x=>[duration(x.position_seconds),valueWithUnit({...x,unit:d.time_intervals.unit})])) : null,
     hint("Unter fünf Fällen bleibt der Vergleich offen. Auch die Nachrichtenlage kann das Ergebnis beeinflussen."));
 }
+function publicationEvidence(v, evidence) {
+  if (v.kind !== "VIDEO" || !evidence) return null;
+  const {source, original_filename, checked_at, published_at, time_source, note:comment} = evidence;
+  const linked = evidence.linked === true;
+  const provider = Object.hasOwn(sources,source) ? sources[source] : "Studio";
+  const when = published_at ? berlin({dateStyle:"medium",timeStyle:"medium"}).format(new Date(published_at))
+    + (time_source === "youtube_feed" ? " · YouTube-Feed" : "")
+    : v.published_at ? published(v) : day(v.published_on) + " · Uhrzeit nicht belegt";
+  // Keep the filename isolated from surrounding text. Never interpret a path,
+  // filename or provider note as markup or a link.
+  const filename = typeof original_filename === "string" ? original_filename.split(/[\\/]/).pop() : "";
+  const fact = (title,value,cls="") => node("div","",node("dt","sub",title),node("dd",cls,value));
+  return node("article","panel upload-evidence",
+    row(h("Upload und Export"),hint(provider+" · Quelle geprüft am "+date(checked_at))),
+    node("dl","",fact("Veröffentlichung",when),
+      fact("Dateiname beim Upload",filename ? node("bdi","",filename) : "Nicht belegt"),
+      fact("Zuordnung zur Exportprüfung",linked ? "Export zugeordnet" : "Exportzuordnung offen",linked ? "" : "note")),
+    linked ? hint("Für die Abnahme zählt der Prüfbefund zur exakten Exportdatei.") :
+      p("Im Uploadprotokoll die verwendete Datei nachweisen und ihre SHA-256-Prüfsumme mit der Exportprüfung abgleichen. Der Dateiname allein reicht nicht. Keinen neuen Upload starten."),
+    comment ? details("Hinweis zur Quelle",hint(comment)) : null);
+}
 async function post(q) {
   const res = await api("videos/"+positiveId(q.id)), v = res.video, photo = v.kind === "PHOTO";
   const ctx = context({...q,platform:v.platform}), rows = res.measurements;
@@ -411,6 +432,7 @@ async function post(q) {
     photo ? hint("Fotos werden getrennt geführt. Sie zählen nicht in die Videostatistik.") :
       hint("Letzter belegter Datenstand: "+date(v.last_as_of)),
     h("Nächster Schritt",3),next)),
+    publicationEvidence(v,res.publication_evidence),
     photo ? null : section("Messwerte",node("span","sub",number(v.measurement_count)+" Beobachtungen")),
     !photo && res.data_quality.conflicting.length ? note("Widersprüchliche Werte zum selben Stand. Bitte die Einzelbelege prüfen.") : null,
     !photo && res.data_quality.unknown_as_of ? hint("Bei "+res.data_quality.unknown_as_of+" Beobachtungen fehlt der exakte Datenstand. Abruf und Berichtszeitraum werden getrennt angezeigt.") : null,
