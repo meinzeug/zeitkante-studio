@@ -24,6 +24,15 @@ Für jeden neuen Beitrag lässt sich nachvollziehen: **Was wollten wir erzählen
 
 ## P1: Redaktion und Produktion im Alltag
 
+**Konkurrenzanalyse vor jedem neuen Schnittkonzept:** Erst passende fremde
+Kurzvideos mit sichtbarer Reichweite auswählen, dann deren tatsächliche
+Gestaltung prüfen. Entscheidend sind der erste verständliche Moment,
+Schriftgröße auf dem Handy, Platzierung, Schnitt- und Sprecherwechsel sowie
+der Umgang mit Zwischenrufen. Ergebnisse und offene Punkte gehören in die
+[Arbeitsregel Konkurrenzanalyse](tools/KONKURRENZANALYSE.md). Vergleich von
+Gestaltung und eigener Wirkung strikt trennen.
+
+
 | Status | Arbeitspaket | Abnahme |
 |---|---|---|
 | Teilweise belegt | Tagesübersicht mit begründeten Themenkarten | Auf Desktop und Smartphone beantworten: Was lohnt sich heute? Was ändern wir am Schnitt? Woran messen wir es? Jede Karte enthält Zuschauerfrage, Primärquelle, Verfahrensstand, Rechte, Gegenargument oder Unsicherheit und den nächsten Schritt. |
