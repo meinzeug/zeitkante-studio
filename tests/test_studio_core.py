@@ -5,6 +5,7 @@ import os
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.errors import CheckViolation
+from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 
 from studio.app import app
@@ -159,6 +160,40 @@ def synthetic_checks():
     names=("duration","portrait","black_start","bars","audio_track","silent_start","outro_voice",
            "framing","captions","sources","logo","outro_visual","source_audio","youtube_short_limit","content_id")
     return [{"name":name,"status":"passed","message":"Testfixture","start_seconds":0,"end_seconds":3} for name in names]
+
+
+@pytest.mark.parametrize(("decisions","expected"), [
+    ({},200),
+    ({"rights":"pending","variants":[{"type":"originalton"}]},200),
+    ({"rights":"pending","variants":[{"type":"originalton"}],
+      "context_flags":[{"status":"offen","reason":"Quellenrechte prüfen"}]},200),
+    ({"rights":"not_granted"},409),
+    ({"rights":"verified","variants":[{"type":"originalton"}],
+      "context_flags":[{"segment":0,"status":"offen","reason":"Wortlaut prüfen"}]},409),
+    ({"rights":"pending","context_flags":[{"status":"offen","reason":"Quellenrechte prüfen"},
+      {"segment":0,"status":"offen","reason":"Wortlaut prüfen"}]},409),
+])
+def test_internal_publication_link_needs_no_separate_rights_document(client,decisions,expected):
+    url="/api/v1/"
+    b=client.get(url+"briefing?platform=youtube&format=short",headers=R).json()
+    p=client.post(url+"productions",headers=W,json={"briefing_id":b["briefing_id"],"variant":"O-Ton",
+        "decisions":decisions}).json()
+    pid=p["production_id"]; digest="d"*64
+    # The current API derives context flags. Restore the exact old stored
+    # flags to exercise compatibility rather than pretending it trusts input.
+    if "context_flags" in decisions:
+        with connection() as db:
+            db.execute("UPDATE productions SET decisions=%s WHERE id=%s",(Jsonb(decisions),pid))
+    report={"file_sha256":digest,"status":"passed","duration_seconds":75,"checks":synthetic_checks()}
+    assert client.post(url+"productions/"+pid+"/checks",headers=W,json=report).status_code==200
+    r=client.post(url+"publications",headers=W,json={"production_id":pid,"file_sha256":digest,
+        "platform":"youtube","channel_id":"UCtest","video_id":"ABC12345678","url":"https://youtu.be/ABC12345678",
+        "published_at":iso(D),"title":"Test"})
+    assert r.status_code==expected,r.text
+    if expected==200:
+        assert [j["age_hours"] for j in r.json()["jobs"]]==[1,6,24,72,168,672]
+        saved=client.get(url+"productions/"+pid,headers=R).json()["production"]["decisions"]
+        assert saved.get("rights")==decisions.get("rights")
 
 
 def test_actual_hash_gate_scheduling_and_no_old_bucket_backfill(client):

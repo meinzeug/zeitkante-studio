@@ -157,8 +157,11 @@ studio_client link-existing --metadata "$arbeit/veroeffentlichung.json" \
 ```
 
 Die Vorschau mit dem externen Vorgang vergleichen. Stimmen Datei, Kanal,
-ID, Veröffentlichung, Rechte und bestandener Befund nachweislich überein,
+ID, Veröffentlichung und bestandener Befund nachweislich überein,
 die bereits erfolgte Veröffentlichung im genehmigten Umfang verknüpfen.
+Eine ausdrücklich fehlende Freigabe und offene Kontextprüfungen sperren.
+Ein nicht dokumentierter Rechtebeleg allein sperrt die Zuordnung nicht;
+das Studio erteilt damit keine Nutzungs- oder Veröffentlichungsrechte.
 
 ```bash
 studio_client link-existing --metadata "$arbeit/veroeffentlichung.json" \

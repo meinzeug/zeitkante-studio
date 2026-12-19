@@ -289,8 +289,11 @@ def checked_production(reader, payload):
             and (payload.get("duration_seconds") is None or abs(duration - payload["duration_seconds"]) <= 1),
             "Geprüfte Laufzeit fehlt oder widerspricht der Veröffentlichung.")
     decisions = production["decisions"]
-    require(not decisions.get("context_flags") and decisions.get("rights") == "verified",
-            "Quellenrechte oder Aussagekontext im Entwurf sind noch offen.")
+    require(decisions.get("rights") != "not_granted", "Die Quellenrechte wurden ausdrücklich nicht erteilt.")
+    # Existing drafts can contain this pre-0.3.2 notice alongside genuine context checks.
+    legacy_rights_notice = {"status":"offen","reason":"Quellenrechte prüfen"}
+    require(not any(flag != legacy_rights_notice for flag in decisions.get("context_flags") or []),
+            "Aussagekontext im Entwurf ist noch offen.")
     required = {"duration", "portrait", "black_start", "bars", "audio_track", "silent_start", "outro_voice",
                 "framing", "captions", "sources", "logo", "outro_visual", "source_audio"}
     if payload["platform"] == "youtube" and payload["format"] == "short":

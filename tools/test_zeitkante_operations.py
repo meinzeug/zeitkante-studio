@@ -249,15 +249,27 @@ class Operations(unittest.TestCase):
         check["status"] = "open"
         self.invoke(*confirm, code=3)
         check["status"] = "passed"
-        self.production["production"]["decisions"]["rights"] = "pending"
+        self.production["production"]["decisions"]["rights"] = "not_granted"
         self.invoke(*confirm, code=3)
-        self.production["production"]["decisions"]["rights"] = "verified"
+        self.production["production"]["decisions"]["rights"] = "pending"
+        self.production["production"]["decisions"]["context_flags"] = [{"status":"offen","reason":"Wortlaut prüfen"}]
+        self.invoke(*confirm, code=3)
+        self.production["production"]["decisions"]["context_flags"] = []
         check["checks"][0]["message"] = "updated"
         self.invoke(*confirm, code=3)
         check["checks"][0]["message"] = "test"
         (self.home / "export.mp4").write_bytes(b"changed after preview")
         self.invoke(*confirm, code=3)
         self.assertFalse(any(c[2] for c in self.calls))
+
+    def test_link_without_separate_rights_document(self):
+        for decisions in ({}, {"rights":"pending"},
+                          {"rights":"pending","context_flags":[{"status":"offen","reason":"Quellenrechte prüfen"}]}):
+            with self.subTest(decisions=decisions):
+                args = self.link_data()
+                self.production["production"]["decisions"] = decisions
+                name = f"rights-preview-{len(self.calls)}.json"
+                self.invoke(*args, output=name)
 
     def test_preflight_sends_report_only_to_matching_production(self):
         self.link_data("youtube")

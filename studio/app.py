@@ -42,7 +42,7 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.3.1"
+VERSION="0.3.2"
 MAX_BODY=3_000_000
 MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
@@ -635,9 +635,14 @@ def record_publication(data: Publication):
                          (id,data.file_sha256)).fetchone()
         if not check or check["status"]!="passed":
             raise HTTPException(409,"Genau diese Videodatei braucht eine bestandene Exportprüfung.")
-        if production["decisions"].get("variants") and (
-                production["decisions"].get("rights")!="verified" or production["decisions"].get("context_flags")):
-            raise HTTPException(409,"Rechte, Wortlaut und Ausschnitt müssen vor der Verknüpfung geklärt sein.")
+        decisions=production["decisions"]
+        if decisions.get("rights")=="not_granted":
+            raise HTTPException(409,"Die Quellenrechte wurden ausdrücklich nicht erteilt.")
+        # Earlier drafts put the missing rights document in the context flags.
+        # Linking is administrative only; don't rewrite historical drafts or infer permission.
+        legacy_rights_notice={"status":"offen","reason":"Quellenrechte prüfen"}
+        if any(flag!=legacy_rights_notice for flag in decisions.get("context_flags") or []):
+            raise HTTPException(409,"Wortlaut oder Ausschnitt müssen vor der Verknüpfung geklärt sein.")
         if production["briefing"]["platform"]!=data.platform:
             raise HTTPException(409,"Plattform unterscheidet sich vom verwendeten Briefing.")
         if production["briefing"].get("format") not in (None,data.format):

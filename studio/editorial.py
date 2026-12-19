@@ -263,8 +263,6 @@ def cut_decisions(db, brief, data):
             flags.append({"segment":n,"status":"offen","reason":"Sprecher, Wortlaut oder Aussagekontext unvollständig"})
         if segment.get("edited_quote") is not None and segment["edited_quote"] != segment.get("original_quote"):
             flags.append({"segment":n,"status":"offen","reason":"Abweichenden Wortlaut am Original prüfen"})
-    if rights != "verified":
-        flags.append({"status":"offen","reason":"Quellenrechte prüfen"})
     if variants["belegte_folge"].first_words != source.get("supporting"):
         flags.append({"status":"offen","reason":"Aussage zur Folge an der Primärquelle prüfen"})
     duplicates, truncated = previous_excerpts(db, url, source.get("source_id"), cuts)

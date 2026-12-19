@@ -578,7 +578,8 @@ async function draft(q) {
   return [heading("Schnittentwurf","Gespeichert · "+platforms[d.briefing.platform]),
     card(h(d.variant),p(d.briefing.audience_question),row(external("Primärquelle",d.source_url),action("Gespeichertes Briefing",route("produktion",{saved:d.id}))),
       hint("Erstellt: "+date(d.created_at)+" · Briefing-ID: "+d.briefing_id)),
-    cut.rights ? note("Quellenrechte: "+rights[cut.rights]+". Eine bestandene Dateiprüfung erteilt keine Veröffentlichungsfreigabe.") : null,
+    note("Quellenrechte: "+(rights[cut.rights] || "nicht dokumentiert")
+      +". Für die interne Zuordnung eines bereits veröffentlichten Beitrags ist kein separater Beleg erforderlich. Ausdrücklich nicht erteilte Rechte sperren die Verknüpfung. Das Studio erteilt keine Veröffentlichungsfreigabe."),
     question_posts?.length ? section("Ausgangsbeitrag zur Frage") : null,
     ...((question_posts || []).map(v=>node("article","feature",preview(v,"large"),node("div","featuretext",
       kicker(platforms[v.platform]+" · Archivbild"),h(v.title,3),hint("Dieses Bild gehört zum Beitrag, unter dem die Frage gestellt wurde."),
@@ -593,7 +594,8 @@ async function draft(q) {
     ...(cut.source_segments || []).map(x=>details("Kontext bei "+number(x.start_seconds)+" s",
       p(x.previous_sentence || "Vorheriger Satz fehlt."),node("strong","",x.original_quote || "Wortlaut fehlt."),p(x.next_sentence || "Folgesatz fehlt."))),
     ...((cut.possible_duplicates || []).map(x=>hint("Mögliche Überschneidung im Original ab "+number(x.start_seconds)+" s bis "+number(x.end_seconds)+" s."))),
-    ...(cut.context_flags || []).map(x=>note(x.reason)),section("Exportprüfung"),
+    ...(cut.context_flags || []).filter(x=>!(Object.keys(x).length===2 && x.status==="offen" && x.reason==="Quellenrechte prüfen"))
+      .map(x=>note(x.reason)),section("Exportprüfung"),
     !checks.length ? hint("Noch keine Datei geprüft.") : checks.map(x=>card(h("Prüfung "+results[x.status],3),hint(date(x.checked_at)+" · "+duration(x.duration_seconds)),
       node("code","",x.file_sha256),details("Einzelprüfungen",table(["Prüfpunkt","Status","Befund"],x.checks.map(y=>[y.name,results[y.status],y.message])))))];
 }

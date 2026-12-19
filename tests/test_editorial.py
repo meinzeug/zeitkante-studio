@@ -234,7 +234,8 @@ def test_variants_require_a_single_source_and_traceable_evidence(client):
     saved=save(client,ED+"drafts",{**data,"selected":"belegte_folge","segment_order":[1,0]})
     flags=saved["decisions"]["context_flags"]
     assert any("Chronologie" in f["reason"] for f in flags)
-    assert any("Quellenrechte" in f["reason"] for f in flags)
+    assert saved["decisions"]["rights"]=="pending"
+    assert not any("Quellenrechte" in f["reason"] for f in flags)
     assert saved["decisions"]["source_segments"][0]["original_quote"]==OTHER
     changed=save(client,ED+"drafts",data)
     assert any(x["kind"]=="draft" for x in changed["decisions"]["possible_duplicates"])
