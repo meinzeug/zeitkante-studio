@@ -95,12 +95,15 @@ with psycopg.connect(dsn, autocommit=True) as db:
         return {r[0] for r in db.execute("SELECT name FROM studio_migrations")}
 
     # Fingerprint all original rows, including IDs, timestamps, observations and checks.
-    # Only the two derived fields on exact publications may differ across migration 003.
+    # Normalize derived publication fields and empty calendar columns only.
     def snapshot():
         result = {}
-        for table in ("videos", "observations", "source_ingests", "briefs", "productions",
-                      "publications", "export_checks", "measurement_jobs", "ideas",
-                      "experiments", "series", "studio_deployment"):
+        tables = ("videos", "observations", "source_ingests", "briefs", "productions",
+                  "publications", "export_checks", "measurement_jobs", "ideas",
+                  "experiments", "series", "studio_deployment")
+        if "005_editorial.sql" in migrations():
+            tables += ("audience_questions", "audience_question_posts")
+        for table in tables:
             fields = "to_jsonb(t)"
             if table == "videos":
                 fields = """CASE WHEN published_at IS NULL THEN to_jsonb(t)
@@ -116,7 +119,8 @@ with psycopg.connect(dsn, autocommit=True) as db:
                 for row in rows:
                     digest.update(row)
                     count += 1
-            result[table] = [count, digest.hexdigest()]
+            if count or table not in ("audience_questions", "audience_question_posts"):
+                result[table] = [count, digest.hexdigest()]
         return result
 
     if phase == "before":

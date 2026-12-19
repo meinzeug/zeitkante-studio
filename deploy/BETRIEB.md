@@ -183,3 +183,10 @@ Navigation ins Netz. Die tatsächliche Erreichbarkeit separat ohne
 Studio-Zugangsdaten prüfen. Bildfehler und der HTTP-Fehler werden nur im
 Testbrowser simuliert. Synthetische Inhalte gehören in eine eigene
 Testdatenbank. Keine echten Medien oder HTML-Antworten in Testprotokollen.
+
+## Zusätzliche Betriebsprüfung ab 0.3.0
+
+- [Externe Sicherung](offsite/EXTERNE-SICHERUNG.md) beschreibt den geschützten täglichen Abruf auf einer getrennten Maschine, die Wiederherstellung und das Abschalten. Der Timer gehört ausschließlich zum Studio. Keine Plattformanmeldung oder Diensttoken werden benötigt.
+- [Quellenrechte](QUELLENRECHTE.md) beschreibt die Importsperren, den Widerruf beim Anbieter sowie die getrennte Prüfung der Aufbewahrung. Die Sperrdatei muss unabhängig von Release und Datenbank geschützt bleiben. Nach dem Wechsel den erwarteten Zustand je Quelle über die authentifizierte Coverage-API prüfen.
+- Migration 005 fügt zwei Tabellen für anonymisierte Zuschauerfragen und deren Beitragsbezug hinzu. Die Rückwegprobe vergleicht auch die dort gespeicherten Zeilen. Beim Übergang von 004 müssen die neuen Tabellen leer sein. Die ausgelieferte Version und der Zeitpunkt der ersten Aufnahme einer Frage sind getrennt zu dokumentieren.
+- Nach jedem Wechsel eine frische Sicherung mit dem laufenden Release erzeugen, die externe Kopie mit den Migrationsdateien abgleichen und die Wiederherstellung ausschließlich isoliert testen. Erst danach redaktionelle Daten einspielen. Bei neu entstandenen Daten ist der frühere Dump allein kein verlustfreier Rückweg.

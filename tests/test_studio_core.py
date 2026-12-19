@@ -576,3 +576,17 @@ def test_reports_exclude_delayed_snapshots_and_disputed_age_pairs(client):
         d=client.get(f"/api/v1/videos/{pk}/diagnosis?hours=24",headers=R).json()
         assert next(x for x in d["stages"] if x["metric"]=="views")["value"] is None
         assert len(client.get(f"/api/v1/videos/{pk}",headers=R).json()["measurements"])>=2
+
+
+def test_weekly_route_keeps_platforms_separate_and_requires_real_slots(client):
+    for age in [1,6,24,72,168,672]:
+        r=client.get("/api/v1/reports/weekly",params={"age_hours":age},headers=R)
+        assert r.status_code==200
+        result=r.json()["platforms"]
+        assert set(result)=={"youtube","tiktok"}
+        for row in result.values():
+            assert row["age_hours"]==age and row["tolerance_hours"]==0 and not row["rules_changed"]
+            assert row["status"]=="inconclusive"
+    assert client.get("/api/v1/reports/weekly?age_hours=12",headers=R).status_code==422
+    assert client.get("/api/v1/reports/weekly").status_code==401
+    assert client.post("/api/v1/trials",headers=R,json={}).status_code==403

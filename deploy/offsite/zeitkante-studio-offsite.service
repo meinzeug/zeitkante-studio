@@ -1,0 +1,14 @@
+[Unit]
+Description=Zeitkante Studio – verschlüsselte externe Sicherung von Dorfspy
+StartLimitIntervalSec=4h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B %h/.local/lib/zeitkante-studio/offsite.py pull
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+TimeoutStartSec=5min
+Restart=on-failure
+RestartSec=30min

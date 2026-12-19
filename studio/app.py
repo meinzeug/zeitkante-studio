@@ -25,6 +25,10 @@ from pydantic import ValidationError
 
 from .db import connection, migrate
 from .observed import observed_reports
+from .weekly import weekly_report
+from .trials import trial_router
+from .editorial import editorial_router
+from .source_access import source_access
 from .schema import (
     BERLIN, CSVImport, Experiment, ExportResult, Idea, MeasurementBatch, Platform, Production,
     Publication, SourceEvent, Video, VideoBatch,
@@ -37,7 +41,7 @@ from .store import (
 )
 
 WEB=Path(__file__).with_name("web")
-VERSION="0.2.1"
+VERSION="0.3.0"
 MAX_BODY=3_000_000
 MAX_PREVIEW=2*1024*1024
 basic=HTTPBasic(auto_error=False,realm="Zeitkante Studio")
@@ -357,6 +361,7 @@ def insert_videos(db,items):
 
 @api.post("/videos",dependencies=[Depends(write)])
 def import_json(data: VideoBatch):
+    source_access().require_batch(data.videos)
     with connection() as db:
         return insert_videos(db,data.videos)
 
@@ -391,6 +396,7 @@ def import_csv(data: CSVImport):
         if key in seen:
             duplicate_rows.append(i);continue
         seen.add(key);valid.append(item)
+    source_access().require_batch(valid)
     with connection() as db:
         archive_duplicates=sum(bool(video_identity(db,x.platform,x.channel_id,x.video_id)) for x in valid)
         result={"valid_rows":len(valid),"errors":errors,"duplicate_rows":duplicate_rows,
@@ -441,6 +447,7 @@ def video_detail(id: int):
 
 @api.post("/measurements",dependencies=[Depends(write)])
 def measurements(data: MeasurementBatch):
+    source_access().require_batch(data.measurements)
     n=duplicates=unknown=0
     ingests={}
     with connection() as db:
@@ -468,6 +475,7 @@ def coverage(platform: Platform | None=None, source: str | None=None,
              include_missing: bool=False):
     time_where,time_params=publication_bounds(since,until)
     platforms=[platform] if platform else ["tiktok","youtube"]
+    policy=source_access()
     if source and source not in SOURCE_PLATFORM:
         raise HTTPException(422,"Unbekannte Quelle.")
     result={}
@@ -503,7 +511,7 @@ def coverage(platform: Platform | None=None, source: str | None=None,
                     if include_missing:
                         data[metric]["missing_video_ids"]=[{"channel_id":v["channel_id"],"video_id":v["video_id"]}
                             for v in valid if v["id"] not in have][:200]
-                source_states[s]={"metrics":data,
+                source_states[s]={"metrics":data,"import_policy":policy.status(p,s),
                     "last_fetched_at":fetched.get(s),
                     "last_known_as_of":max((r["last_known_as_of"] for r in relevant if r["last_known_as_of"]),default=None),
                     "status":"importiert" if relevant else "nur_abruf_nachgewiesen" if s in fetched else "kein_import_nachgewiesen"}
@@ -514,7 +522,7 @@ def coverage(platform: Platform | None=None, source: str | None=None,
                 FROM observations WHERE platform=%s AND scope='channel'
                 ORDER BY channel_id,source,metric,definition,unit,kind,period_start,period_end,period_from_on,period_through_on,
                          coalesce(as_of,fetched_at) DESC,fetched_at DESC,id DESC LIMIT 200""",(p,)).fetchall()
-            result[p]={"video_count":len(ids),"photo_count":len(vids)-len(ids),"sources":source_states,
+            result[p]={"unattributed_import_policy":policy.status(p),"video_count":len(ids),"photo_count":len(vids)-len(ids),"sources":source_states,
                        "date_only_video_count":sum(v["published_at_precision"]=="date" for v in valid),
                        "channel_observations":channel}
     return result
@@ -552,15 +560,16 @@ def create_production(data: Production):
 
 
 @api.get("/productions")
-def list_productions(briefing_id: UUID | None=None,
+def list_productions(briefing_id: UUID | None=None, idea_id: UUID | None=None,
                      limit: Annotated[int,Query(ge=1,le=100)]=100,
                      offset: Annotated[int,Query(ge=0,le=50000)]=0):
     with connection() as db:
         rows=db.execute("""SELECT id,briefing_id,source_url,variant,created_at,
                                   briefing->>'platform' AS platform,briefing->>'topic' AS topic
-                           FROM productions WHERE %s::uuid IS NULL OR briefing_id=%s
+                           FROM productions WHERE (%s::uuid IS NULL OR briefing_id=%s)
+                             AND (%s::uuid IS NULL OR briefing->>'idea_id'=%s::text)
                            ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",
-                        (briefing_id,briefing_id,limit,offset)).fetchall()
+                        (briefing_id,briefing_id,idea_id,idea_id,limit,offset)).fetchall()
     return {"items":rows}
 
 
@@ -571,7 +580,12 @@ def get_production(id: UUID):
         if not row:
             raise HTTPException(404,"Produktion nicht gefunden.")
         checks=db.execute("SELECT * FROM export_checks WHERE production_id=%s ORDER BY checked_at DESC",(id,)).fetchall()
-    return {"production":row,"checks":checks}
+        related=db.execute("""SELECT v.id,v.title,v.platform,v.video_id,v.kind,v.url,v.format
+              FROM videos v JOIN audience_question_posts qp ON qp.video_pk=v.id
+              JOIN audience_questions q ON q.id=qp.question_id WHERE q.idea_id::text=%s
+              ORDER BY qp.last_seen_at DESC,v.id LIMIT 4""",(row["briefing"].get("idea_id"),)).fetchall()
+    add_preview_urls(related)
+    return {"production":row,"checks":checks,"question_posts":related}
 
 
 @api.post("/productions/{id}/checks",dependencies=[Depends(write)])
@@ -598,6 +612,7 @@ def save_check(id: UUID,data: ExportResult):
 
 @api.post("/publications",dependencies=[Depends(write)])
 def record_publication(data: Publication):
+    source_access().require(data.platform)
     if data.published_at > datetime.now(timezone.utc):
         raise HTTPException(422,"Nur bereits erfolgte Veröffentlichungen verknüpfen.")
     if not data.file_sha256:
@@ -612,6 +627,9 @@ def record_publication(data: Publication):
                          (id,data.file_sha256)).fetchone()
         if not check or check["status"]!="passed":
             raise HTTPException(409,"Genau diese Videodatei braucht eine bestandene Exportprüfung.")
+        if production["decisions"].get("variants") and (
+                production["decisions"].get("rights")!="verified" or production["decisions"].get("context_flags")):
+            raise HTTPException(409,"Rechte, Wortlaut und Ausschnitt müssen vor der Verknüpfung geklärt sein.")
         if production["briefing"]["platform"]!=data.platform:
             raise HTTPException(409,"Plattform unterscheidet sich vom verwendeten Briefing.")
         if production["briefing"].get("format") not in (None,data.format):
@@ -684,27 +702,32 @@ def get_jobs(limit: Annotated[int,Query(ge=1,le=100)]=40):
 
 @api.post("/measurement-jobs/claim",dependencies=[Depends(write)])
 def claim_jobs(limit: Annotated[int,Query(ge=1,le=25)]=5):
+    platforms=source_access().claimable()
     lease=uuid4()
     with connection() as db:
         items=db.execute("""
            WITH ready AS (SELECT id FROM measurement_jobs WHERE available_at<=now() AND
               (state='pending' OR (state='leased' AND leased_until<=now()))
-              AND EXISTS(SELECT 1 FROM videos WHERE id=measurement_jobs.video_pk AND published_at IS NOT NULL)
+              AND EXISTS(SELECT 1 FROM videos WHERE id=measurement_jobs.video_pk AND published_at IS NOT NULL
+                         AND platform=ANY(%s::text[]))
               ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT %s)
             UPDATE measurement_jobs j SET state='leased', attempts=j.attempts+1,
               lease_id=%s,leased_until=now()+interval '10 minutes'
               FROM ready, videos v WHERE j.id=ready.id AND v.id=j.video_pk
               RETURNING j.id,j.age_hours,j.due_at,j.attempts,j.leased_until,v.platform,v.channel_id,v.video_id
-        """,(limit,lease)).fetchall()
+        """,(platforms,limit,lease)).fetchall()
     return {"lease_id":lease,"items":items}
 
 
 @api.post("/measurement-jobs/{id}/finish",dependencies=[Depends(write)])
 def finish_job(id: int, lease_id: UUID, result: SourceEvent):
     with connection() as db:
-        job=db.execute("SELECT * FROM measurement_jobs WHERE id=%s AND lease_id=%s AND state='leased' AND leased_until>now() FOR UPDATE",(id,lease_id)).fetchone()
+        job=db.execute("""SELECT j.*,v.platform FROM measurement_jobs j JOIN videos v ON v.id=j.video_pk
+            WHERE j.id=%s AND j.lease_id=%s AND j.state='leased' AND j.leased_until>now()
+            FOR UPDATE OF j""",(id,lease_id)).fetchone()
         if not job:
             raise HTTPException(409,"Kein gültiger Messauftrag.")
+        source_access().require(job["platform"])
         now=datetime.now(timezone.utc)
         minutes=min(360,2**min(8,job["attempts"]))
         # Historical values must carry the actual provider timestamp. A
@@ -793,25 +816,11 @@ def observed(platform: Platform):
 
 
 @api.get("/reports/weekly")
-def weekly():
-    now=datetime.now(timezone.utc)
-    cutoff=now-timedelta(days=7)
+def weekly(age_hours: Annotated[int, Query(gt=0, le=672)]=24):
+    if age_hours not in AGES:
+        raise HTTPException(422,"Unbekannter Messzeitpunkt.")
     with connection() as db:
-        out={}
-        for p in ("tiktok","youtube"):
-            results=db.execute("""SELECT id,content FROM experiments WHERE content->>'platform'=%s
-                                   AND created_at >= %s ORDER BY created_at DESC LIMIT 20""",(p,cutoff)).fetchall()
-            time_where,time_params=publication_bounds(cutoff,now)
-            count=db.execute("SELECT count(*) AS n FROM videos WHERE platform=%s AND kind='VIDEO' AND "+
-                             " AND ".join(time_where),[p,*time_params]).fetchone()["n"]
-            complete=next((x["content"]["result"] for x in results if x["content"]["state"]=="completed" and x["content"].get("result")),None)
-            upcoming=next((x["content"]["change"] for x in results if x["content"]["state"]=="planned"),None)
-            out[p]={"published_video_count":count,"keep":complete,
-                    "next_change":upcoming or "Eine Einstiegsänderung bei gleicher Themen- und Formatgruppe vorab festlegen.",
-                    "open_question":None if complete else "Trägt ein Vergleich bei gleichem Messalter eine Entscheidung?",
-                    "caveats":["besondere Ereignisse","bekannte Sprecher","bezahlte Reichweite sofern belegt"],
-                    "experiments":[{"id":str(r["id"]),**r["content"]} for r in results]}
-    return {"period_start":cutoff,"period_end":now,"platforms":out}
+        return weekly_report(db,age_hours=age_hours)
 
 
 @api.get("/videos/{id}/diagnosis")
@@ -863,4 +872,6 @@ def diagnosis(id: int,hours: Annotated[float,Query(gt=0,le=10000)]=24):
             "time_intervals":trajectory,"time_intervals_reason":None if trajectory else "Keine verifizierte Bindungskurve mit Zeitauflösung."}
 
 
+api.include_router(editorial_router(write))
+api.include_router(trial_router(write))
 app.include_router(api)

@@ -114,3 +114,13 @@ nicht jede teilweise oder farbige Einbettung.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools \
   -p 'test_zeitkante_preflight.py' -v
 ```
+
+## Von der Zuschauerfrage zum Entwurf
+
+Für neue Entwürfe mit drei Einstiegen die geschützte API unter `/api/v1/editorial` verwenden. Das Dashboard liest diese Daten. Nur der getrennte Schreibdienst darf redaktionelle Daten speichern. Die Feldlisten sind im angemeldeten OpenAPI-Schema enthalten.
+
+1. `POST /questions` erhält in `items` je einen archivierten Beitrag als `archive_id`, die manuell entpersonalisierte Frage als `question`, `is_own` und die Abrufzeit `observed_at`. Vor der Übergabe Namen, Identifikatoren, Kontakte und sensible Details entfernen. Die Formatprüfung erkennt nur offensichtliche Muster. Eigene Antworten aussortieren. Die App bündelt typografische Varianten der Frage und zählt betroffene Beiträge, keine Personen.
+2. Die bestehende Schnittstelle `POST /api/v1/ideas` speichert Frage, Primärquelle, Verfahrensstand, Quellenrechte, Unsicherheit, nächsten Schritt und `due_at`. In `source_segments` gehören Originalzeit, Sprecher, wörtliche Aussage und vorausgehender sowie folgender Satz. Jede Zeitmarke verwendet die Zeitbasis der benannten Quelle. Für verschiedene Quellaufzeichnungen getrennte Entwürfe verwenden.
+3. `PUT /questions/{id}/idea` ordnet die passende `idea_id` zu. Die Wiedervorlage lässt sich über `PUT /ideas/{id}/calendar` ändern. `PUT /series/{id}` bearbeitet Titel, Zusammenfassung, Ziel und optionalen Prüftermin einer vorhandenen Reihe. `GET /calendar` zeigt Ereignisse, Wiedervorlagen und Reihenprüfungen. Für Zeitfilter gilt der Beginn einschließlich, das Ende ausschließlich.
+4. Über `GET /api/v1/briefing` mit `idea_id`, Zielplattform und Format das Briefing speichern. `POST /drafts` benötigt die `briefing_id`, drei `variants` mit `type`, `first_frame`, `first_words`, `segment_index` ab null und `payoff`. Die Typen sind `originalton`, `zuschauerfrage` und `belegte_folge`. Die Wahl in `selected` mit `reason` begründen und die Ausschnittfolge in `segment_order` festhalten. Gleiche Entscheidungen zum selben Briefing ergeben denselben Entwurf.
+5. Das Studio zeigt offene Rechte, geänderten Wortlaut und mögliche Mehrfachnutzung an. Offene Prüfpunkte in einer Variantenentscheidung verhindern die Verknüpfung. Bei einem korrigierten Sachverhalt ein neues Briefing und einen neuen Entwurf verwenden. Die Exportprüfung bleibt an die SHA-256-Kennung der konkreten Datei gebunden. Ein interner Entwurf ist kein Upload-Nachweis.

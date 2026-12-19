@@ -70,3 +70,17 @@ STUDIO_TEST_DATABASE_URL='host=/tmp/isolated-postgres port=57182 dbname=zeitkant
 Lokal/synthetisch und echt/live werden getrennt geprüft. Anbindung und Datenqualität einzelner Plattformen, direkte Studio-Vergleiche, Provider-Berechtigungen sowie laufende automatische Erfassung sind je Quelle separat abzunehmen; ein manueller Import behauptet keinen dauerhaft eingerichteten Zugang. Eine nachträgliche DSGVO- bzw. plattformspezifische Aufbewahrungsregel darf nicht angenommen werden, ohne die konkrete Quelle und gewährten Rechte geprüft zu haben.
 
 [Roadmap und Abnahmekriterien](ROADMAP.md)
+
+## Redaktion und Lernen ab 0.3.0
+
+Die [Produktionsanleitung](tools/PRODUKTION.md) beschreibt Zuschauerfragen, Reihen, Termine und drei Einstiege aus einem gespeicherten Quellstand. Die Kalenderansicht ist rein redaktionell. Sie plant keine Veröffentlichung.
+
+Der geschützte Wochenbericht unter `GET /api/v1/reports/weekly?age_hours=24` wertet die in den vergangenen sieben Tagen fälligen Messzeitpunkte aus. Der Vergleich zur Vorwoche verlangt je mindestens fünf belegte Wertepaare aus derselben Plattform, demselben Kanal und Thema, mit gleichem Format, ähnlicher Laufzeit und gleicher Reichweitenart. Unbekannte Herkunft bleibt getrennt. Veröffentlichungen ohne Uhrzeit, fehlende Werte und Widersprüche sind ausgewiesen. Ein offener Bericht enthält einen Prüfvorschlag, keine neue redaktionelle Regel.
+
+Für einen vorab geplanten Schnittversuch stehen unter `/api/v1` folgende Schritte bereit.
+
+1. `POST /trials` vor dem Start mit Reihe, Kanal, Plattform, Thema, Format, Laufzeit, Reichweitenart, Quelle, Hypothese, einer Änderung, Kontroll- und Testvariante, Ziel, Vergleichsgruppe, Messalter, Gruppengröße, Zeitraum, Prüftermin und Abbruchkriterium. Keine doppelten Veröffentlichungen für den Versuch.
+2. `POST /trials/{id}/assignments` verbindet Test oder Kontrolle vor der jeweiligen Veröffentlichung mit Produktion und geprüfter Datei. Ein späterer Archivtreffer ersetzt die separate bestätigte Veröffentlichung nicht.
+3. `GET /trials/{id}/assessment` zeigt die Messbelege und Ausschlussgründe. `POST /trials/{id}/close` hält Ergebnis, mögliche andere Erklärung und Abbruch fest. Ohne vollständige Belege bleibt nur der unklare Abschluss möglich. Negative Ergebnisse bleiben erhalten. Die bisherigen einfachen Versuchsnotizen haben keine nachträglich zugewiesene Kontrollgruppe.
+
+[Importsperren und Aufbewahrung](deploy/QUELLENRECHTE.md) · [Externe Sicherung](deploy/offsite/EXTERNE-SICHERUNG.md)

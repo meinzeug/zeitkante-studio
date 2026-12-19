@@ -344,8 +344,8 @@ async function archive(params) {
       compact ? table(["Titel","Plattform","Format","Veröffentlicht","Laufzeit","Datenstand"],rows) : gallery(data.items,back), pager];
 }
 function backLink(q) {
-  const dest = /^#(archiv|uebersicht|experimente)(\?|$)/.test(q.back || "") ? q.back : "#archiv";
-  const a = link(dest,"back",icon("back"),dest.startsWith("#archiv") ? "Zum Videoarchiv" : dest.startsWith("#experimente") ? "Zum Bericht" : "Zur Übersicht");
+  const dest = /^#(archiv|uebersicht|experimente|redaktion|entwurf)(\?|$)/.test(q.back || "") ? q.back : "#archiv";
+  const a = link(dest,"back",icon("back"),dest.startsWith("#archiv") ? "Zum Videoarchiv" : dest.startsWith("#experimente") ? "Zum Bericht" : dest.startsWith("#redaktion") ? "Zur Redaktion" : dest.startsWith("#entwurf") ? "Zum Entwurf" : "Zur Übersicht");
   a.addEventListener("click",event => {
     if (history.state?.from === dest && !event.ctrlKey && !event.metaKey) {
       event.preventDefault(); history.back();
@@ -445,21 +445,43 @@ async function selectedTopic(q) {
   }
   return null;
 }
+const hookNames = {originalton:"Originalton",zuschauerfrage:"Zuschauerfrage",belegte_folge:"Belegte Folge"};
+function questionCard(item,q) {
+  const count = item.archive_ids.length;
+  const topic = route("thema",{...context(q),platform:item.platforms[0],idea:item.idea_id});
+  return card(kicker(item.platforms.map(p=>platforms[p]).join(" · ")+" · "+count+(count===1 ? " Beitrag" : " Beiträge")),
+    h(item.question,3),item.idea_id ? action("Themenkarte öffnen",topic) : hint("Noch keiner Themenkarte zugeordnet."),
+    item.due_at ? hint("Wiedervorlage am "+date(item.due_at)) : null,
+    ...item.drafts.map(d=>action(platforms[d.platform]+" · Entwurf · Prüfung "+(results[d.check_status] || "ausstehend"),route("entwurf",{id:d.id}))),
+    details("Beiträge zur Frage",hint("Zuletzt erfasst am "+date(item.last_seen_at)),
+      ...item.archive_ids.map(id=>link(route("beitrag",{id,back:"#redaktion"}),"more","Archivbeitrag "+id,icon("arrow")))));
+}
 async function editorial(q) {
-  const [ideas,series,refs] = await Promise.all([api("ideas"),api("series"),api("videos",{kind:"VIDEO",has_source:true,limit:4})]);
+  const [ideas,series,refs,questions,calendar] = await Promise.all([api("ideas"),api("series"),
+    api("videos",{kind:"VIDEO",has_source:true,limit:4}),api("editorial/questions"),api("editorial/calendar")]);
+  const events={event:"Ereignis",follow_up:"Wiedervorlage",series_review:"Reihenprüfung"};
+  const entries = calendar.items.map(e=>[
+    date(e.at),events[e.kind],e.idea_id ? link(ideaLink({id:e.idea_id},q),"entry",e.title) : e.title,e.next_step
+  ]);
   return [heading("Redaktion","Themen und Reihen"),section("Themenkarten"),
     ideas.items.length ? group(ideas.items.map(i => link(ideaLink(i,q),"panel",kicker(rights[i.rights]),h(i.title,3),p(i.audience_question),hint(i.next_step)))) :
       hint("Noch keine gespeicherte Themenkarte."),
-    refs.items.length ? section("Recherchevorschläge aus dem Archiv") : null,
-    group(refs.items.map(v => link(proposal({...q,from:v.id}),"panel",kicker(v.topic || platforms[v.platform]),h(v.title,3),p("Was ist seitdem passiert?"),node("span","cta","Themenkarte öffnen",icon("arrow"))))),
+    section("Zuschauerfragen"),questions.items.length ? group(questions.items.map(i=>questionCard(i,q))) :
+      hint("Noch keine anonymisierten Fragen erfasst. Eigene Antworten zählen nicht mit."),
+    section("Redaktionskalender"),entries.length ? table(["Termin","Anlass","Thema","Nächster Schritt"],entries) :
+      hint("Noch keine Ereignisse oder Wiedervorlagen eingetragen."),
     section("Reihen"),group(series.items.map(s => card(h(s.title,3),p(s.summary),hint(s.metric),
-      ...s.episodes.map(e=>link(ideaLink(e,q),"more",e.title+" · "+date(e.due_at))))))];
+      s.review_at ? hint("Reihe prüfen am "+date(s.review_at)) : null,
+      ...s.episodes.map(e=>link(ideaLink(e,q),"more",e.title+" · "+date(e.due_at)))))),
+    refs.items.length ? section("Recherchevorschläge aus dem Archiv") : null,
+    group(refs.items.map(v => link(proposal({...q,from:v.id}),"panel",kicker(v.topic || platforms[v.platform]),h(v.title,3),p("Was ist seitdem passiert?"),node("span","cta","Themenkarte öffnen",icon("arrow")))))];
 }
 async function topic(q) {
   const i = await selectedTopic(q);
   if (!i) throw new Error("Themenkarte fehlt.");
-  const drafts = (await api("productions")).items.filter(d => d.source_url && d.source_url === i.source_url);
-  const next = route("produktion",{...context(q),idea:q.idea,from:q.from});
+  const drafts = (await api("productions",{idea_id:q.idea})).items.filter(d => d.source_url && d.source_url === i.source_url);
+  const same = q.idea && drafts.find(x=>x.platform===context(q).platform);
+  const next = same ? route("produktion",{saved:same.id}) : route("produktion",{...context(q),idea:q.idea,from:q.from});
   return [link("#redaktion","back",icon("back"),"Redaktion"),heading(i.title,i.reference ? "Recherchevorschlag aus dem Archiv" : "Themenkarte"),
     group(card(kicker(i.reference ? "Redaktionelle Prüffrage" : "Zuschauerfrage"),h(i.audience_question),i.reference ? hint(i.reference) : null,external("Primärquelle",i.source_url)),
       card(kicker("Nächster Schritt"),h(i.next_step),action("Briefing öffnen",next))),
@@ -490,13 +512,13 @@ async function production(q) {
   const library = (await api("productions")).items;
   const match = saved || library.find(d => d.briefing_id === b.briefing_id);
   const related = i?.source_url ? library.filter(d=>d.source_url===i.source_url && d.id !== match?.id) : [];
-  const variants = {originalton:"Originalton",zuschauerfrage:"Zuschauerfrage",belegte_folge:"Belegte Folge"};
+  const hooks = saved?.decisions?.variants || b.hook_variants;
   const question = i?.audience_question || b.audience_question;
   return [heading("Schnittbriefing",saved ? "Gespeichertes Briefing · "+platforms[b.platform] : "Produktion",saved ? null : scope("produktion",q,true)),
     i ? h(i.title) : null,group(card(kicker(i?.reference ? "Prüffrage" : "Zuschauerfrage"),h(question),external("Primärquelle",i?.source_url || saved?.source_url)),
       card(kicker("Schnittentscheidung"),p(b.recommended_edit),match ? action("Schnittentwurf öffnen",route("entwurf",{id:match.id})) :
         action("Schnittentwurf öffnen",route("entwurf",{...ctx,idea:q.idea,from:q.from,format:q.format,topic:q.topic,brief:b.briefing_id})))),
-    section("Drei Einstiege"),group(b.hook_variants.map(x=>card(h(variants[x.type] || x.type,3),p(x.first_frame),
+    section("Drei Einstiege"),group(hooks.map(x=>card(h(hookNames[x.type] || x.type,3),p(x.first_frame),
       hint(x.first_words || "Wortlaut aus der Quelle belegen."),p(x.payoff)))),
     details("Belege, Grenzen und Vorgaben",p(b.hypothesis),p(b.uncertainty),
       hint(b.sample_size+" passende Videos · Datenstand "+date(b.data_as_of)),...b.constraints.map(x=>p(x)),
@@ -529,12 +551,26 @@ async function draft(q) {
       section("Originalausschnitte"),segmentList(segments),hint("Lesemodus. Der Download enthält eine Arbeitskopie für den Produktionsclient. Es wird nichts im Studio gespeichert oder veröffentlicht."),
       row(save,action("Zurück zum Briefing",route("produktion",{...ctx,from:q.from,idea:q.idea,format:q.format,topic:q.topic})))];
   }
-  const {production:d,checks} = await api("productions/"+uuid(q.id));
+  const {production:d,checks,question_posts} = await api("productions/"+uuid(q.id));
   const cut = d.decisions;
   return [heading("Schnittentwurf","Gespeichert · "+platforms[d.briefing.platform]),
     card(h(d.variant),p(d.briefing.audience_question),row(external("Primärquelle",d.source_url),action("Gespeichertes Briefing",route("produktion",{saved:d.id}))),
       hint("Erstellt: "+date(d.created_at)+" · Briefing-ID: "+d.briefing_id)),
+    cut.rights ? note("Quellenrechte: "+rights[cut.rights]+". Eine bestandene Dateiprüfung erteilt keine Veröffentlichungsfreigabe.") : null,
+    question_posts?.length ? section("Ausgangsbeitrag zur Frage") : null,
+    ...((question_posts || []).map(v=>node("article","feature",preview(v,"large"),node("div","featuretext",
+      kicker(platforms[v.platform]+" · Archivbild"),h(v.title,3),hint("Dieses Bild gehört zum Beitrag, unter dem die Frage gestellt wurde."),
+      ...((cut.source_segments || []).map(s=>p((s.speaker || "Sprecher offen")+" · Originalzeit "+number(s.start_seconds)+" – "+number(s.end_seconds)+" s"))),
+      action("Zum Ausgangsbeitrag",route("beitrag",{id:v.id,back:current()})))))),
+    cut.variants ? section("Gewählter Einstieg · "+hookNames[cut.selected]) : null,
+    cut.variants ? p(cut.reason) : null,
+    cut.variants ? group(cut.variants.map(x=>card(kicker(hookNames[x.type]+(x.type===cut.selected ? " · Gewählt" : "")),
+      h(x.first_frame,3),p(x.first_words),hint(x.speaker+" · "+number(x.source_start_seconds)+" – "+number(x.source_end_seconds)+" s"),
+      p(x.payoff),external("Quelle prüfen",x.source_url)))) : null,
     section("Originalausschnitte"),segmentList(cut.source_segments),
+    ...(cut.source_segments || []).map(x=>details("Kontext bei "+number(x.start_seconds)+" s",
+      p(x.previous_sentence || "Vorheriger Satz fehlt."),node("strong","",x.original_quote || "Wortlaut fehlt."),p(x.next_sentence || "Folgesatz fehlt."))),
+    ...((cut.possible_duplicates || []).map(x=>hint("Mögliche Überschneidung im Original ab "+number(x.start_seconds)+" s bis "+number(x.end_seconds)+" s."))),
     ...(cut.context_flags || []).map(x=>note(x.reason)),section("Exportprüfung"),
     !checks.length ? hint("Noch keine Datei geprüft.") : checks.map(x=>card(h("Prüfung "+results[x.status],3),hint(date(x.checked_at)+" · "+duration(x.duration_seconds)),
       node("code","",x.file_sha256),details("Einzelprüfungen",table(["Prüfpunkt","Status","Befund"],x.checks.map(y=>[y.name,results[y.status],y.message])))))];
@@ -551,9 +587,23 @@ function observedCard(r,ctx) {
     details("Einbezogene Videos und Definitionen",hint(r.definition),hint(r.views_definition),
       ...r.video_ids.map(id=>link(route("beitrag",{id,age_hours:ctx.age_hours,back:current()}),"more","Archivbeitrag "+id,icon("arrow")))));
 }
+function trialCard(x) {
+  const state={planned:"Geplant",completed:"Abgeschlossen",inconclusive:"Unklar"};
+  const a=x.assessment;
+  return card(kicker(state[x.state] || "Offen"),h(x.hypothesis,3),p(x.change),hint(x.comparison),
+    x.starts_at ? hint(date(x.starts_at)+" – "+date(x.ends_at)+" · Messalter "+windows[x.age_hours]) : null,
+    x.stop_criterion ? hint("Abbruch bei: "+x.stop_criterion) : null,
+    hint("Prüfen am "+date(x.review_at)),p(x.result || "Ergebnis offen."),
+    x.alternative ? hint("Weitere Erklärung: "+x.alternative) : null,
+    a ? details("Versuch auswerten",table(["Gruppe","Paare","Zuwachs","Aufrufe","Je 1.000","Median"],
+      Object.entries(a.arms).map(([key,v])=>[key==="test" ? "Test" : "Kontrolle",v.paired+" / "+v.expected,
+        number(v.absolute),number(v.views),number(v.rate),number(v.median)])),
+      hint(a.delta_per_1000==null ? "Kein belastbarer Unterschied ableitbar." : "Differenz je 1.000: "+number(a.delta_per_1000)),
+      ...a.reasons.map(x=>hint(x)),hint(a.interpretation)) : null);
+}
 async function experiments(q) {
   const ctx = context(q), {platform,age_hours} = ctx;
-  const [exp,weekly,b,reports] = await Promise.all([api("experiments",{platform}),api("reports/weekly"),
+  const [exp,weekly,b,reports] = await Promise.all([api("experiments",{platform}),api("reports/weekly",{age_hours}),
     api("briefing",{...ctx,format:q.format}),api("reports/observed",{platform})]);
   const observed = reports.items.filter(r=>!q.format || r.format===q.format);
   const r = weekly.platforms[platform];
@@ -572,10 +622,23 @@ async function experiments(q) {
     observed.length ? group(observed.slice(0,4).map(r=>observedCard(r,ctx))) : hint("Noch kein Bericht mit direkt zugerechnetem Zuwachs."),
     observed.length>4 ? details("Ältere Berichte",group(observed.slice(4).map(r=>observedCard(r,ctx)))) : null,
     section("Wochenbericht · "+platforms[platform]),hint(date(weekly.period_start)+" – "+date(weekly.period_end)+" · "+r.published_video_count+" veröffentlichte Videos, alle Formate"),
+    p(r.target),hint("Fällige Videos mit Wertepaar: "+r.coverage.paired+" von "+r.coverage.eligible+
+      " · Widersprüche: "+r.coverage.excluded_conflicts+" · Veröffentlichungen der Woche ohne Uhrzeit: "+r.coverage.without_time),
     group(card(kicker("Beibehalten"),p(r.keep || "Noch kein belastbares Ergebnis.")),
       card(kicker("Nächster Versuch"),p(r.next_change)),card(kicker("Offene Frage"),p(r.open_question || "Keine Frage erfasst."))),
+    details("Vergleichsgruppen und Grenzen",p(r.alternative),
+      hint("Für die Differenz zur Vorwoche braucht jede Gruppe in beiden Wochen mindestens fünf Paare."),
+      r.cohorts.length ? group(r.cohorts.map(x=>card(kicker(formats[x.format]+" · "+sources[x.source]),h(x.topic,3),
+        hint(number(x.duration_min)+" – "+number(x.duration_max)+" s · "+({organic:"organisch",paid:"bezahlt",mixed:"gemischt",unknown:"Reichweitenart offen"})[x.reach]),
+        p(number(x.absolute)+" "+growthName(platform)+" bei "+number(x.views)+" Aufrufen"),
+        p(number(x.rate)+" je 1.000 · Median "+number(x.median)+" · "+x.paired+" von "+x.eligible+" Videos"),
+        hint("Vorwoche: "+number(x.previous.rate)+" je 1.000 · "+x.previous.paired+" von "+x.previous.eligible+" Videos"),
+        hint(x.delta_per_1000==null ? "Für einen Vergleich fehlen Paare." : "Differenz zur Vorwoche: "+number(x.delta_per_1000)+" je 1.000"),
+        ...x.evidence.map(e=>link(route("beitrag",{id:e.archive_id,age_hours,back:current()}),"more","Datenstand "+date(e.as_of),icon("arrow")))))) :
+      hint("Noch keine Gruppe mit passendem Thema, Format, Laufzeit und Messalter."),
+      hint("Abbruchkriterium: "+(r.next_test.stop_criterion || "Im Versuchsplan festlegen."))),
     section("Schnittversuche"),!exp.items.length ? hint("Noch kein Versuch dokumentiert.") :
-      group(exp.items.map(x=>card(h(x.hypothesis,3),p(x.change),hint(x.comparison),hint("Prüfen: "+date(x.review_at)),p(x.result || "Ergebnis offen."))))];
+      group(exp.items.map(trialCard))];
 }
 function instructions(key,platform) {
   if (key === "published_at") return "Den genauen Veröffentlichungszeitpunkt mit Zeitzone im Beitrag prüfen. Ohne Uhrzeit bleibt das Messalter offen.";
@@ -584,12 +647,17 @@ function instructions(key,platform) {
   if (key === "retention_curve") return "Prüfen, ob der Videobericht eine Kurve mit belegten Sekundenpositionen enthält.";
   return "Im Einzelbericht „"+label(key)+"“, Einheit und ausgewiesenen Datenstand prüfen. Fehlende frühere Stundenwerte offenlassen.";
 }
+function importPolicy(status) {
+  if (status === "blocked") return note("Import gesperrt. Vorhandene Berichte bleiben lesbar.");
+  if (status === "configuration_error") return note("Sperrdatei nicht prüfbar. Importe sind angehalten.");
+  return hint(status === "not_blocked" ? "Keine lokale Importsperre." : "Lokale Sperrdatei nicht eingerichtet.");
+}
 function sourceCard(name,s,platform,focus) {
   const rows = Object.entries(s.metrics).filter(([key,m])=>
     m.available || ["views",growth(platform),"shares","average_watch_seconds","completion_rate","retention_curve",focus].includes(key)
     || platform==="youtube" && ["engaged_views","shown_in_feed","stayed_to_watch"].includes(key));
   const title = ({importiert:"Import bestätigt",nur_abruf_nachgewiesen:"Abruf ohne Messwerte",kein_import_nachgewiesen:"Kein Import belegt"})[s.status];
-  return card(h(sources[name]),p(title),hint("Letzter Abruf: "+date(s.last_fetched_at)),hint("Datenstand: "+date(s.last_known_as_of)),
+  return card(h(sources[name]),importPolicy(s.import_policy),p(title),hint("Letzter Abruf: "+date(s.last_fetched_at)),hint("Datenstand: "+date(s.last_known_as_of)),
     details("Abdeckung nach Kennzahl",table(["Kennzahl","Videos"],rows.map(([k,m])=>[
       details(label(k),hint("Einheit: "+(m.units.map(unitName).join(", ") || "unbekannt")),
         hint("Abruf: "+date(m.last_fetched_at)),hint("Stand: "+date(m.last_known_as_of)),
@@ -606,7 +674,10 @@ async function data(q) {
   const source = Object.hasOwn(r.sources,q.source) ? q.source : platform+"_studio", s = r.sources[source], m = Object.hasOwn(s.metrics,key) ? s.metrics[key] : null;
   const metricName = key === "published_at" ? "Veröffentlichungszeit" : key === "as_of" ? "Datenstand" : label(key);
   const c = key === growth(platform) ? "missing_growth" : key === "as_of" ? "undated" : "";
-  const check = key ? node("article","panel check",kicker(sources[source]),h(metricName+" prüfen"),
+  const stopped = value => ["blocked","configuration_error"].includes(value);
+  const check = key && (stopped(s.import_policy) || stopped(r.sources[platform+"_studio"].import_policy)) ?
+    importPolicy(stopped(s.import_policy) ? s.import_policy : r.sources[platform+"_studio"].import_policy) :
+    key ? node("article","panel check",kicker(sources[source]),h(metricName+" prüfen"),
     detail ? p(detail.video.title) : null,p(instructions(key,platform)),
     m ? hint("Abdeckung in "+sources[source]+": "+m.available+" von "+m.eligible+" Videos über alle Messalter.") : null,
     hint("Für den Vergleich nach "+windows[ctx.age_hours]+" müssen Veröffentlichung und Messzeit nachgewiesen sein."),
@@ -614,6 +685,7 @@ async function data(q) {
       action(c ? "Betroffene Videos" : "Videos im Archiv",route("archiv",{...ctx,kind:"VIDEO",coverage:c})),
       external(sources[platform+"_studio"]+(source===platform+"_studio" ? " öffnen" : " zum Abgleich öffnen"),platform === "youtube" ? "https://studio.youtube.com/" : "https://www.tiktok.com/tiktokstudio/content"))) : null;
   return [heading("Datenquellen",platforms[platform],scope("quellen",ctx)),check,
+    stopped(r.unattributed_import_policy) ? note("Archivimporte ohne eindeutige Herkunft, Verknüpfungen und Messaufträge sind angehalten.") : null,
     section("Quellen und Abdeckung",action("Einzelberichte",route("experimente",ctx))),group([source,...Object.keys(r.sources).filter(n=>n!==source)].map(name=>sourceCard(name,r.sources[name],platform,key))),
     section("Kanalweite Messungen"),table(["Kennzahl","Wert","Zeitraum Ende","Quelle"],r.channel_observations.map(x=>[label(x.metric),valueWithUnit(x),x.period_through_on ? day(x.period_through_on) : date(x.period_end),sources[x.source]])),
     section("Messaufträge"),table(["Video","Messalter","Fällig","Status"],jobs.items.filter(x=>x.platform===platform).map(x=>[

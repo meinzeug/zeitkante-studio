@@ -1,0 +1,10 @@
+[Unit]
+Description=Zeitkante Studio – tägliche externe Sicherung nach der lokalen Sicherung
+
+[Timer]
+OnCalendar=*-*-* 04:25:00 Europe/Berlin
+RandomizedDelaySec=5min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
