@@ -27,6 +27,7 @@ from .db import connection, migrate
 from .evidence import UploadNote, latest_evidence, record_evidence
 from .observed import observed_reports
 from .opening_evidence import assess_candidates, opening_guidance
+from .openrouter_editorial import SuggestionRequest, configuration_status, suggestions as openrouter_suggestions
 from .weekly import weekly_report
 from .trials import trial_router
 from .editorial import editorial_router
@@ -774,6 +775,18 @@ def finish_job(id: int, lease_id: UUID, result: SourceEvent):
             leased_until=NULL,lease_id=NULL,last_error=%s,completed_at=%s WHERE id=%s""",
             (state,now+timedelta(minutes=minutes),why,now if state=="done" else None,id))
     return {"id":id,"state":state,"matching_observations":n,"reason":why}
+
+
+@api.get("/editorial/openrouter-status")
+def openrouter_status():
+    """Report only optional local configuration, without a provider request."""
+    return configuration_status()
+
+
+@api.post("/editorial/openrouter-suggestions",dependencies=[Depends(write)])
+async def propose_openrouter_edits(data: SuggestionRequest):
+    """Make one deliberate public-source-only suggestion request. No draft or publication is changed."""
+    return await openrouter_suggestions(data)
 
 
 @api.get("/ideas")
