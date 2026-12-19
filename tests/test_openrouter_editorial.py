@@ -130,6 +130,21 @@ def test_openrouter_rejects_bad_credential_permissions_symlinks_and_test_network
     assert attempts()==0
 
 
+def test_openrouter_can_select_eligible_provider_without_geo_pin(client,monkeypatch,tmp_path):
+    configure(monkeypatch,tmp_path)
+    monkeypatch.setenv("STUDIO_OPENROUTER_PROVIDER","auto")
+    assert client.get(STATUS,headers=R).json()["routing"]=="eligible"
+    source=idea(client)
+    def handler(req):
+        data=json.loads(req.content)
+        assert data["model"]==MODEL and "models" not in data
+        assert data["provider"]=={"require_parameters":True,"allow_fallbacks":False,
+            "zdr":True,"data_collection":"deny","max_price":adapter.MAX_PRICE}
+        return answer()
+    mock_adapter(monkeypatch,handler)
+    assert call(client,source["id"]).status_code==200 and attempts()==1
+
+
 def test_openrouter_skips_candidate_without_documented_channel_focus(client,monkeypatch,tmp_path):
     configure(monkeypatch,tmp_path)
     mock_adapter(monkeypatch,lambda _:pytest.fail("Fehlender Kanalbeleg darf keinen Anfrageversuch auslösen"))

@@ -143,11 +143,13 @@ def configuration_status():
     # Report only the local flags. A GET never probes network or opens a key.
     enabled = os.getenv("STUDIO_OPENROUTER_ENABLED") == "1"
     try:
-        _settings()
+        settings = _settings()
         present = True
+        routing = "eligible" if settings.provider == "auto" else "pinned"
     except HTTPException:
         present = False
-    return {"enabled": enabled, "configured": present,
+        routing = None
+    return {"enabled": enabled, "configured": present, "routing": routing,
             "request_only": True, "attempt_limit_24h": MAX_ATTEMPTS_24H,
             "source_confirmation_required": True,
             "notice": "Konfigurationseinträge sind kein Nachweis eines funktionierenden Anbieters."}
@@ -256,12 +258,14 @@ def _json(raw):
 
 def _payload(config, segments, focus_index):
     data = {"model":config.model, "stream":False, "temperature":0, "max_tokens":MAX_OUTPUT_TOKENS,
-            "provider":{"only":[config.provider],"require_parameters":True,"allow_fallbacks":False,
+            "provider":{"require_parameters":True,"allow_fallbacks":False,
                         "zdr":True,"data_collection":"deny","max_price":MAX_PRICE},
             "messages":[{"role":"system","content":PROMPT},
                         {"role":"user","content":json.dumps({"source_segments":segments,"documented_focus_index":focus_index},ensure_ascii=False,separators=(",",":"))}],
             "response_format":{"type":"json_schema","json_schema":{"name":"editorial_refs","strict":True,
                                                                    "schema":RESPONSE_SCHEMA}}}
+    if config.provider != "auto":
+        data["provider"]["only"]=[config.provider]
     raw=json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
     if len(raw)>MAX_INPUT_BYTES:
         raise fail("openrouter_source_too_large","Das freigegebene Quellfenster ist zu groß. Kürzere Originalausschnitte wählen.",422)

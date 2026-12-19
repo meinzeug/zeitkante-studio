@@ -206,13 +206,16 @@ In der geschützten Dienstkonfiguration werden nur Schalter und Pfad gesetzt:
 ```ini
 STUDIO_OPENROUTER_ENABLED=1
 STUDIO_OPENROUTER_MODEL=<ein explizit geprüftes Modell>
-STUDIO_OPENROUTER_PROVIDER=<ein explizit geprüfter Anbieter-Slug>
+STUDIO_OPENROUTER_PROVIDER=auto
+# alternativ: ein explizit geprüfter Anbieter-Slug
 STUDIO_OPENROUTER_API_KEY_FILE=<absoluter Pfad zur geschützten Schlüsseldatei>
 ```
 
 Der Browser bleibt schreibgeschützt. Produktionsclient mit Schreibdienstkonto
 und für jeden Aufruf die öffentliche Primärquelle ausdrücklich bestätigen.
-Kein automatischer Start, kein stiller Anbieterwechsel, keine Wiederholung bei
+Bei `auto` wählt OpenRouter eine geeignete Route für das feste Modell ohne
+regionale Vorgabe. Preise und Datenschutzfilter bleiben gleich. Kein
+automatischer Start, kein Fallback nach einem Fehler, keine Wiederholung bei
 Provider-Fehler. Die serverseitige Grenze von sechs versuchten Requests in
 24 Stunden zählt auch fehlgeschlagene Provider-Aufrufe. Provider-Preisfilter
 ersetzen keine Abrechnungsgarantie. Keine privaten Zuschauer- oder Messdaten.
@@ -224,4 +227,4 @@ keine Anbieter-Erreichbarkeit oder Gültigkeit des Schlüssels. Bei Fehler
 die Aktivierung zurücknehmen, vorhandene Produktion und Messungen weiterlaufen
 lassen und keine zweite Rechnung durch eine automatische Wiederholung erzeugen.
 
-Eine fest ausgewählte Flex-Route benötigt gemäß [OpenRouter-Routing](https://openrouter.ai/blog/insights/model-routing/) gegebenenfalls den Modellzusatz `:floor`. Der Zusatz erweitert nicht die ausdrücklich erlaubte Anbieterroute und hebt weder Zero Data Retention noch die Preisfilter auf.
+Eine fest ausgewählte Flex-Route benötigt gemäß [OpenRouter-Routing](https://openrouter.ai/blog/insights/model-routing/) gegebenenfalls den Modellzusatz `:floor`. Bei einem festen Anbieter hebt der Zusatz dessen Bindung nicht auf. Zero Data Retention und Preisfilter bleiben in beiden Betriebsarten aktiv.

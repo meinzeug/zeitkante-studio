@@ -564,6 +564,7 @@ function aiAvailability(status,idea) {
     p(available ? "Die Assistenz kann im Produktionsclient gezielt angefragt werden." :
       status ? "Die Assistenz ist derzeit nicht betriebsbereit. Die Redaktion funktioniert ohne sie." :
         "Der Status der Assistenz ist derzeit nicht abrufbar."),
+    available && status.routing==="eligible" ? hint("OpenRouter wählt einen geeigneten Anbieter für das feste Modell. Keine erzwungene Region.") : null,
     hint("Der Browser bleibt schreibgeschützt. Erst öffentliche Quelle prüfen, dann am Original vergleichen. Es wird nichts automatisch übernommen oder veröffentlicht."),
     available && eligible ? p("Themenkarten-ID: "+idea.id) : null,
     available && !eligible ? hint("Nur gespeicherte Themenkarten mit bestätigter Quellenfreigabe können vorgeschlagen werden.") : null);
